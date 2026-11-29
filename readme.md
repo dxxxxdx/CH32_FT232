@@ -22,19 +22,19 @@
 
 6. LED自己配好就行，钩子都可以用
 
-7. 已经在 Gowin GW1NZ-1，还有GW1N-9 上试过，Windows 版 Gowin Programmer 可以直接烧 SRAM 和片内 Flash，`openFPGALoader` 也能正常烧：
+7. 已经在 Gowin GW1NZ-1，还有GW1N-9 上试过，linux 版 Gowin Programmer 可以直接烧 SRAM 和片内 Flash，`openFPGALoader` 也能正常烧：
 
    ```bash
    openFPGALoader -c ft2232 --detect
    ```
 
-8. Linux 版 Gowin Programmer 的兼容性比较玄学，而且经常缩成魔丸，尤其是新发行版。仓库里留了一个 [`gowin-ubuntu26-startprogrammer.sh`](gowin-ubuntu26-startprogrammer.sh)，需要时可以拿去看日志或者绕一下它的 USB 问题。
+8. Linux 版 Gowin Programmer 的兼容性比较玄学，而且GUI经常缩成魔丸，尤其是新发行版。仓库里留了一个 [`gowin-ubuntu26-startprogrammer.sh`](gowin-ubuntu26-startprogrammer.sh)，需要时可以拿去看日志或者绕一下它的 USB 问题。
 
 9. JTAG/MPSSE 的 USB 接收队列为 **4 KiB**，发送队列为 **512 B**，均静态分配。接收侧先缓存一批，再关中断连续执行；短包、队列不足容纳下一包或末包后空闲 2 ms 时开始执行。这个机制参考了 BL702，避免每个 64 字节 USB 包都打断 Flash 编程。USB 端点包长仍为 64 字节，UART 缓冲区另计；剩余 RAM 以链接器输出为准。
 
 10. 如果 bitstream 很大或者经常烧 Flash，速度就别抱太高期待了。目前没有做 SPI 直连加速，主打一个能用。
 
-11. JTAG/MPSSE 部分大量参考了 Sipeed 的 BL702 模拟 FT232 方案。需要 UART 屏显或者 FPGA 串口扩展的话，也可以看看 [GowinFPGA_UARTExtendBoard](https://github.com/dxxxxdx/GowinFPGA_UARTExtendBoard)。
+11. JTAG/MPSSE 部分大量参考了 Sipeed 的 BL702 模拟 FT232 方案。
 
 12. 这个项目有不少代码是 Agent 写的，我负责需求、架构和上板验证。别误会，不是作者只会写成这样，主要是不想把人生耗在一个两块钱烧录器上。
 
@@ -44,7 +44,7 @@
 
 15. 垃圾windows兼容性还是有问题，我怀疑我的测试环境卡驱动了，linux已经都可以正常烧录了
 
-17. 本项目编译的时候自带时间戳，固件更新可以wchisp直接usb烧录，不过这个应该就不用我教了，否则这点能力没有你确实不适合玩fpga
+17. 本项目编译时默认给 USB 串号带时间戳，可以在 PinSelectGUI 的“编译选项”里关闭，关闭后使用固定串号。固件更新可以wchisp直接usb烧录，不过这个应该就不用我教了，否则这点能力没有你确实不适合玩fpga
 
 18. 有5个star我会开源两个开发板的pcb文件
 

@@ -24,6 +24,7 @@ PinSelectGUI → userconfig.cmake → CMake 校验并打印
 | `Ch32V203Usart1Pb67.h` | USART1、PB6/PB7、DMA1 通道 5/4、RX IRQ |
 | `Ch32V203Usart2Pa23.h` | USART2、PA2/PA3、DMA1 通道 6/7、RX IRQ |
 | `BoardFeatures.h` | 功能约束及共用的线编码、缓冲常量 |
+| `JtagTraceConfig.h` | 固件侧的 JTAG 调试开关，未显式开启时为关闭 |
 | `BoardGpio.c/.h` | 静态 GPIO 对象及初始化、JTAG、USB 引脚执行 |
 
 旧 `BOARD_TYPE`、`UART_FORWARD_PORT_SELECT` 和 `UART_FORWARD_ENABLE` CMake 选项不能覆盖文件选择。GPIO/DMA 驱动仍只读取统一 `BOARD_*` 宏；GUI 不直接改驱动和板型源码。
@@ -35,15 +36,17 @@ PinSelectGUI → userconfig.cmake → CMake 校验并打印
 ```cmake
 set(USER_CONFIG_VERSION "1")
 set(USER_BOARD_MODE "20PINOUT")
+set(USER_USB_SERIAL_TIMESTAMP "ON")
 ```
 
-预设只存名称，CMake 和 GUI 直接从对应板型头取得具体引脚。预设模式中附带自定义字段会报错，避免显示的板型与实际引脚不一致。
+预设只存板型名称和独立的时间戳开关，CMake 和 GUI 直接从对应板型头取得具体引脚。预设模式中附带自定义引脚字段会报错，避免显示的板型与实际引脚不一致。
 
 自定义示例：
 
 ```cmake
 set(USER_CONFIG_VERSION "1")
 set(USER_BOARD_MODE "CUSTOM")
+set(USER_USB_SERIAL_TIMESTAMP "OFF")
 set(USER_JTAG_TCK "PA6")
 set(USER_JTAG_TMS "PA5")
 set(USER_JTAG_TDI "PA4")
@@ -57,16 +60,18 @@ set(USER_UART_MODE "PA23")
 
 ## 构建
 
-先按[项目构建说明](../readme.md)设置 WCH 工具链路径。在 CLion 中直接构建 `CH32_FT232` 目标，无需单独设置板型参数。编译、产物生成和 WCH 分析完成后，日志末尾会打印本次固件实际采用的引脚配置。
+先按[项目构建说明](../../readme.md)设置 WCH 工具链路径。在 CLion 中直接构建 `CH32_FT232` 目标，无需单独设置板型参数。编译、产物生成和 WCH 分析完成后，日志末尾会打印本次固件实际采用的引脚配置。
 
 ```sh
 cmake -S . -B build-user -DCOPY_ELF_TO_SOURCE=OFF
 cmake --build build-user --target CH32_FT232 -j4
 ```
 
-CMake 输出最终选择；配置文件加入重新配置依赖，GUI 保存后直接构建也会重新读取。自动生成的硬件头位于构建目录，不覆盖源文件。每次构建的 FTDI USB 串号时间戳由 CMake 独立生成，编译不需要启动 GUI 或调用 Python。
+CMake 输出最终选择；配置文件加入重新配置依赖，GUI 保存后直接构建也会重新读取。只有 CUSTOM 模式生成硬件头，文件位于构建目录，不覆盖源文件；切回预设后删除旧的自定义头，改用现有板型头。`USER_USB_SERIAL_TIMESTAMP` 由 GUI 独立保存：`ON` 使用编译时的 UTC 时间，`OFF` 使用固定串号 `CH32_FTDI_000000000000`，旧配置缺少此项时默认 `ON`。串号由 CMake 独立生成，编译不需要启动 GUI 或调用 Python。
 
 `RUN_LED_ENABLE`、`JTAG_ACM_TRACE` 是功能选项，在新目录默认 OFF。前者仅能用于有运行灯的 20PINOUT，后者启用时独占 CDC 并关闭实际 UART 转发。GUI 不配置这些开关，CMake 会打印它们的最终值；已有构建目录保留其缓存设置。UART 转发和 ACM 调试均关闭时，不枚举 CDC 接口。
+
+`BOARD_HAS_*` 仅声明硬件资源，`*_ENABLED` 决定本次是否使用。运行灯在 CMake 和未传入开关的独立编译中都默认关闭，不再因板上有灯而自动启用。固件头文件不依赖 `PinSelectGUI` 目录。
 
 ## 约束与扩展
 

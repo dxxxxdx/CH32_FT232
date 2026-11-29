@@ -6,11 +6,11 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [更新说明](../UPDATE_2026-09-21.md) | Flash 修复、配置重构、旧配置迁移与验证范围 |
+| [更新说明](UPDATE_2026-09-21.md) | Flash 修复、配置重构、旧配置迁移与验证范围 |
 | [PinSelectGUI](../PinSelectGUI/README.md) | 图形选择、保存配置和构建流程 |
-| [板级配置](../boardtype/README.md) | 配置文件、硬件宏传递和新增板型 |
+| [板级配置](../BSP/boardtype/README.md) | 配置文件、硬件宏传递和新增板型 |
 | [JTAG 内核](../jtag_core/jtagManager.md) | 缓冲、批次、连续 DR32 和已知限制 |
-| [USB 接口](../usb_bsp/ft232Descriptor.md) | FTDI/CDC 枚举、控制请求和端点交接 |
+| [USB 接口](../BSP/usb_bsp/ft232Descriptor.md) | FTDI/CDC 枚举、控制请求和端点交接 |
 
 ## Flash 排查归档
 

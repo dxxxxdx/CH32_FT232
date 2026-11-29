@@ -2,7 +2,7 @@
 
 本版以本地 `RV-Debugger-BL702` 的提交 `1b27d3f74dfc7cfb157e6560ca8a3e7d964b391a` 为基准，对照实际被 CMake 编译的 `firmware/app/usb2uartjtag/jtag_process.c`，以及 `main.c` 的 `usb_dc_ftdi_send_from_ringbuffer`、`usbd_ftdi.c` 的控制请求处理。没有使用 `jtag_process.c.gowin`。
 
-参考 BL702 源码中默认启用 `MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH=1`、`MPSSE_PROCESS_PACKET_CONTIGUOUS=1`、`MPSSE_GOWIN_PROGRAM_DR32_COALESCE=1`。这些名称描述参考实现，不是本项目可选的 CMake 开关。本项目普通移位走 GPIO，不启用硬件 SPI；板型由 [userconfig.cmake 配置流程](../boardtype/README.md)选择。
+参考 BL702 源码中默认启用 `MPSSE_GOWIN_PROGRAM_TRANSFER_BATCH=1`、`MPSSE_PROCESS_PACKET_CONTIGUOUS=1`、`MPSSE_GOWIN_PROGRAM_DR32_COALESCE=1`。这些名称描述参考实现，不是本项目可选的 CMake 开关。本项目普通移位走 GPIO，不启用硬件 SPI；板型由 [userconfig.cmake 配置流程](../BSP/boardtype/README.md)选择。
 
 ## 状态和数据归属
 
@@ -59,10 +59,10 @@ CH32 USB 中断只发布事件，主循环才复位解析器。因此 reset/conf
 
 ## 验证状态
 
-2026-09-21，DR_TRANSACTION 固件 `CH32_FTDI_260921125322` 在 22PINOUT 接线、UART 和 ACM 调试关闭的配置下，通过单页 64 字实际读回、openFPGALoader 完整 Flash 烧录（CRC Success）及独立重新加载检查。用户确认完全断电重上电后 LED 仍闪烁，见[成功记录](../docs/gw1n9-flash-success-20260921.md)。
+2026-09-21，DR_TRANSACTION 固件 `CH32_FTDI_260921125322` 在 22PINOUT 接线、UART 和 ACM 调试关闭的配置下，通过单页 64 字实际读回、openFPGALoader 完整 Flash 烧录（CRC Success）及独立重新加载检查。用户确认完全断电重上电后 LED 仍闪烁，见[成功记录](../legacyDocs/gw1n9-flash-success-20260921.md)。
 
 该固件之前的 ATOMIC_COMMIT 使用相同缓冲、等待拍数和 GPIO 循环，单页仍失败；DR_TRANSACTION 进一步暂存三拍进入序列后通过。两轮擦除前缀都在单个 USB 包内，因此不能将现象简单归结为 USB 丢包或跨包间隔。
 
 匹配的 DR32 事务内已连续执行；准备结束到 IR15、字与字之间以及未匹配的命令形式仍可能有解析或 USB 间隙。没有仪器测得 FPGA 允许的具体最长间隙，不声称整个烧录过程等价于本地直驱。
 
-后续板级配置重构及 GUI 构建变体尚无新的完整板测记录，开启 TRACE 也需单独验证时序。最终修复固件的 Gowin GUI、Windows 和外置 Flash 路径尚未重测。早期失败与直驱实验按阶段保留在[排查归档](../docs/README.md)，不作为当前操作步骤。
+后续板级配置重构及 GUI 构建变体尚无新的完整板测记录，开启 TRACE 也需单独验证时序。最终修复固件的 Gowin GUI、Windows 和外置 Flash 路径尚未重测。早期失败与直驱实验按阶段保留在[排查归档](../legacyDocs/README.md)，不作为当前操作步骤。

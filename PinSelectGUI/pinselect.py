@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""选择板型或自定义引脚，只保存 userconfig.cmake，不启动编译。"""
+"""配置板型、引脚与编译时间戳，只保存 userconfig.cmake，不启动编译。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import tempfile
@@ -11,6 +11,7 @@ from tkinter import messagebox, ttk
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_FILE = PROJECT_DIR / "userconfig.cmake"
+BOARD_DIR = PROJECT_DIR / "BSP" / "boardtype"
 SIGNALS = ("TCK", "TMS", "TDI", "TDO")
 PINS = tuple(f"PA{index}" for index in range(8))
 PRESET_NAMES = ("20PINOUT", "22PINOUT")
@@ -20,6 +21,7 @@ UART_LABELS = {
     "DISABLED": "禁用 UART",
 }
 BASE_KEYS = {"USER_CONFIG_VERSION", "USER_BOARD_MODE"}
+OPTION_KEYS = {"USER_USB_SERIAL_TIMESTAMP"}
 CUSTOM_KEYS = {*(f"USER_JTAG_{signal}" for signal in SIGNALS), "USER_UART_MODE"}
 
 
@@ -28,6 +30,7 @@ class PinConfig:
     mode: str
     pins: tuple[str, ...]
     uart: str
+    timestamp: bool = True
 
 
 def validate(config: PinConfig) -> None:
@@ -81,22 +84,26 @@ def read_config(path: Path, presets: dict[str, PinConfig]) -> PinConfig:
         if not match:
             raise ValueError(f"配置第 {number} 行格式错误。")
         key, value = match.groups()
-        if key not in BASE_KEYS | CUSTOM_KEYS or key in values:
+        if key not in BASE_KEYS | CUSTOM_KEYS | OPTION_KEYS or key in values:
             raise ValueError(f"配置键未知或重复：{key}")
         values[key] = value
     if values.get("USER_CONFIG_VERSION") != "1":
         raise ValueError("配置缺少 USER_CONFIG_VERSION，或版本不是 1。")
+    timestamp = values.get("USER_USB_SERIAL_TIMESTAMP", "ON")
+    if timestamp not in ("ON", "OFF"):
+        raise ValueError("时间戳开关必须是 ON 或 OFF。")
     mode = values.get("USER_BOARD_MODE")
     if mode in presets:
-        if set(values) != BASE_KEYS:
+        if CUSTOM_KEYS & values.keys():
             raise ValueError("预设不能覆盖单独引脚，需要修改时请选择自定义。")
-        return presets[mode]
+        return replace(presets[mode], timestamp=timestamp == "ON")
     if mode != "CUSTOM":
         raise ValueError("配置缺少有效的 USER_BOARD_MODE。")
     missing = (BASE_KEYS | CUSTOM_KEYS) - values.keys()
     if missing:
         raise ValueError("配置缺少：" + "、".join(sorted(missing)))
-    config = PinConfig(mode, tuple(values[f"USER_JTAG_{signal}"] for signal in SIGNALS), values["USER_UART_MODE"])
+    config = PinConfig(mode, tuple(values[f"USER_JTAG_{signal}"] for signal in SIGNALS),
+                       values["USER_UART_MODE"], timestamp == "ON")
     validate(config)
     return config
 
@@ -104,10 +111,11 @@ def read_config(path: Path, presets: dict[str, PinConfig]) -> PinConfig:
 def save_config(path: Path, config: PinConfig) -> None:
     validate(config)
     values = {"USER_CONFIG_VERSION": "1", "USER_BOARD_MODE": config.mode}
+    values["USER_USB_SERIAL_TIMESTAMP"] = "ON" if config.timestamp else "OFF"
     if config.mode == "CUSTOM":
         values.update({f"USER_JTAG_{signal}": pin for signal, pin in zip(SIGNALS, config.pins)})
         values["USER_UART_MODE"] = config.uart
-    content = "# 由 PinSelectGUI 保存；时间戳由 CMake 在编译时独立生成。\n"
+    content = "# 由 PinSelectGUI 保存；USB 串号由 CMake 按时间戳开关在编译时生成。\n"
     content += "\n".join(f'set({key} "{value}")' for key, value in values.items()) + "\n"
     # 同目录原子替换，CMake 不会读到保存一半的配置。
     temporary = None
@@ -125,7 +133,7 @@ def save_config(path: Path, config: PinConfig) -> None:
 
 class PinSelectApp:
     def __init__(self, root: tk.Tk, config_file: Path = CONFIG_FILE,
-                 board_dir: Path = PROJECT_DIR / "boardtype"):
+                 board_dir: Path = BOARD_DIR):
         self.root = root
         self.config_file = config_file
         self.presets = load_presets(board_dir)
@@ -139,6 +147,7 @@ class PinSelectApp:
         self.mode = tk.StringVar(root, initial.mode)
         self.pins = {signal: tk.StringVar(root, pin) for signal, pin in zip(SIGNALS, initial.pins)}
         self.uart = tk.StringVar(root, UART_LABELS[initial.uart])
+        self.timestamp = tk.BooleanVar(root, initial.timestamp)
         self.summary = tk.StringVar(root)
         self.status = tk.StringVar(root)
         self._build_widgets()
@@ -179,13 +188,18 @@ class PinSelectApp:
                                textvariable=self.uart, state="readonly", width=30)
         uart_box.grid(row=4, column=1, sticky="w", pady=3)
         uart_box.bind("<<ComboboxSelected>>", self._refresh)
+        build_options = ttk.LabelFrame(panel, text="编译选项", padding=12)
+        build_options.grid(row=4, column=0, sticky="ew", pady=(16, 0))
+        ttk.Checkbutton(build_options, text="编译时在 USB 串号中加入时间戳（UTC）",
+                        variable=self.timestamp, command=self._refresh).grid(sticky="w")
+        ttk.Label(build_options, text="关闭后使用固定 USB 串号，重新编译不会改变串号。").grid(sticky="w", pady=(6, 0))
         preview = ttk.LabelFrame(panel, text="将保存的配置", padding=12)
-        preview.grid(row=4, column=0, sticky="ew", pady=16)
+        preview.grid(row=5, column=0, sticky="ew", pady=16)
         ttk.Label(preview, textvariable=self.summary, justify="left").grid(sticky="w")
-        ttk.Label(panel, textvariable=self.status, wraplength=600).grid(row=5, column=0, sticky="w")
-        ttk.Label(panel, text=f"配置文件：{self.config_file}", wraplength=600).grid(row=6, column=0, sticky="w", pady=(8, 16))
+        ttk.Label(panel, textvariable=self.status, wraplength=600).grid(row=6, column=0, sticky="w")
+        ttk.Label(panel, text=f"配置文件：{self.config_file}", wraplength=600).grid(row=7, column=0, sticky="w", pady=(8, 16))
         buttons = ttk.Frame(panel)
-        buttons.grid(row=7, column=0, sticky="e")
+        buttons.grid(row=8, column=0, sticky="e")
         self.save_button = ttk.Button(buttons, text="保存配置", command=self._save)
         self.save_button.grid(row=0, column=0, padx=(0, 8))
         ttk.Button(buttons, text="关闭", command=self.root.destroy).grid(row=0, column=1)
@@ -203,15 +217,17 @@ class PinSelectApp:
 
     def _current_config(self) -> PinConfig:
         if self.mode.get() in self.presets:
-            return self.presets[self.mode.get()]
+            return replace(self.presets[self.mode.get()], timestamp=self.timestamp.get())
         uart = next((key for key, label in UART_LABELS.items() if label == self.uart.get()), "")
-        return PinConfig(self.mode.get(), tuple(self.pins[signal].get() for signal in SIGNALS), uart)
+        return PinConfig(self.mode.get(), tuple(self.pins[signal].get() for signal in SIGNALS),
+                         uart, self.timestamp.get())
 
     def _refresh(self, _event=None) -> None:
         config = self._current_config()
         self.summary.set("    ".join(f"{signal}: {pin}" for signal, pin in zip(SIGNALS, config.pins))
                          + f"\nUART: {UART_LABELS.get(config.uart, '未选择')}"
-                         + "\nUSB: PA11 / PA12；UART 线编码: 115200 8N1")
+                         + "\nUSB: PA11 / PA12；UART 线编码: 115200 8N1"
+                         + f"\nUSB 串号时间戳：{'开启' if config.timestamp else '关闭（固定串号）'}")
         try:
             validate(config)
         except ValueError as error:

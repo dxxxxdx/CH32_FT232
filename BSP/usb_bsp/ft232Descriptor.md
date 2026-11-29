@@ -10,7 +10,7 @@
   FT2232D 兼容设备处理。
 - USB 产品名和只读 EEPROM 产品名均为 `Dual RS232-HS`。D2XX 会将双通道
   公布为 `Dual RS232-HS A/B`，用于保持通道命名兼容。描述符设计不代表所有主机系统或
-  Programmer 版本均已验证，实测范围见[更新说明](../UPDATE_2026-09-21.md)。
+  Programmer 版本均已验证，实测范围见[更新说明](../../legacyDocs/UPDATE_2026-09-21.md)。
 - interface 0 是通道 A/JTAG，Bulk IN/OUT 为 `0x81/0x02`。
 - interface 1 是通道 B/AUX，Bulk IN/OUT 为 `0x83/0x04`，保留独立原始数据面；
   当前 UART 转发使用 CDC，不接到 FTDI 通道 B。
@@ -92,7 +92,7 @@ UART RX/TX 各有 512 B 静态环形区，USB、UART 与转发服务之间只通
 
 Manager 使用 **RX 4096 B、TX 1024 B** 静态缓冲。端点 `wMaxPacketSize=64`
 描述物理 USB 包上限，与软件队列总容量不同。普通 OUT 立即执行；匹配编程页头时
-按 BL702 策略收集，详见[JTAG 内核说明](../jtag_core/jtagManager.md)。
+按 BL702 策略收集，详见[JTAG 内核说明](../../jtag_core/jtagManager.md)。
 
 Bulk OUT 最多 64 B 有效载荷原样交给 Manager。真实 Bulk IN 回包在前面添加两个
 FTDI 状态字节，因此每包最多承载 62 B Manager 回复：

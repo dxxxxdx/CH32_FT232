@@ -1,8 +1,8 @@
-# 生成构建时 FTDI USB 序列号后缀头
+# 生成 FTDI USB 序列号后缀头，按配置选择构建时间或固定值
 # =============================================================================
 # 被 CMakeLists.txt 的 ftdi_usb_serial_header 目标以 -P 脚本模式调用：
 #
-#   cmake -DOUTPUT_FILE=<...>/generated/ftdiUsbBuildSerial.h \
+#   cmake -DOUTPUT_FILE=<...>/generated/ftdiUsbBuildSerial.h -DWITH_TIMESTAMP=ON \
 #         -P cmake/generateFtdiUsbSerial.cmake
 #
 # 产出（供 usb_bsp/ft232Descriptor.c 使用）：
@@ -20,8 +20,8 @@
 #
 # 设计取舍：
 #   1. 用 UTC，不用本地时区——构建机换时区不该改变序列号。
-#   2. 每次构建无条件重写文件，不做增量比较：序列号就是"这次构建"的标识，
-#      简单可预测比省一次写入重要。
+#   2. 关闭时间戳时使用 12 个零，保持描述符长度；内容未变则不重写头文件，
+#      避免固定串号也导致描述符重新编译。
 #   3. 只有秒级分辨率（12 位放不下纳秒）。同一秒内连续构建两次会得到相同
 #      序列号，这是刻意接受的限制；换固件时多等一秒即可。
 #   4. 格式串里每一项都用固定宽度（%y/%m/%d/%H/%M/%S 都是 2 位），
@@ -32,23 +32,31 @@ if(NOT DEFINED OUTPUT_FILE OR OUTPUT_FILE STREQUAL "")
     message(FATAL_ERROR "generateFtdiUsbSerial.cmake: 必须传入 -DOUTPUT_FILE=<path>")
 endif()
 
-# 秒级 UTC 时间戳，必须正好 12 个字符。
-#
-# 不用 %Y%m%d%H%M%S：那是 14 位。这里先取 epoch 秒（有符号 64 位，允许未来），
-# 再用它把目标格式转成时间字符串。
-string(TIMESTAMP BUILD_EPOCH "%s" UTC)
-set(SERIAL_CHARS 12)
-set(SERIAL_FORMAT "%y%m%d%H%M%S")   # 2+2+2+2+2+2 = 12
-string(TIMESTAMP BUILD_STAMP "${SERIAL_FORMAT}" UTC)
-if(NOT BUILD_STAMP)
-    message(FATAL_ERROR
-        "generateFtdiUsbSerial.cmake: 无法由 epoch ${BUILD_EPOCH} 生成时间戳")
+# 直接调用脚本且不传开关时，保留原来的时间戳行为。
+if(NOT DEFINED WITH_TIMESTAMP)
+    set(WITH_TIMESTAMP "ON")
 endif()
-string(LENGTH "${BUILD_STAMP}" STAMP_LENGTH)
-if(NOT STAMP_LENGTH EQUAL SERIAL_CHARS)
+if(NOT WITH_TIMESTAMP MATCHES "^(ON|OFF)$")
+    message(FATAL_ERROR "generateFtdiUsbSerial.cmake: WITH_TIMESTAMP 必须是 ON 或 OFF")
+endif()
+
+set(SERIAL_CHARS 12)
+if(WITH_TIMESTAMP STREQUAL "ON")
+    # %y%m%d%H%M%S 正好 12 位；%Y 会变成 14 位，破坏描述符长度。
+    string(TIMESTAMP SERIAL_SUFFIX "%y%m%d%H%M%S" UTC)
+    if(NOT SERIAL_SUFFIX)
+        message(FATAL_ERROR "generateFtdiUsbSerial.cmake: 无法生成 UTC 时间戳")
+    endif()
+    set(SERIAL_DESCRIPTION "构建时间（UTC）：${SERIAL_SUFFIX}")
+else()
+    set(SERIAL_SUFFIX "000000000000")
+    set(SERIAL_DESCRIPTION "构建时间戳已关闭，使用固定 USB 串号。")
+endif()
+string(LENGTH "${SERIAL_SUFFIX}" SUFFIX_LENGTH)
+if(NOT SUFFIX_LENGTH EQUAL SERIAL_CHARS)
     message(FATAL_ERROR
-        "generateFtdiUsbSerial.cmake: 格式串 '${SERIAL_FORMAT}' 产生的时间戳 "
-        "'${BUILD_STAMP}' 长度为 ${STAMP_LENGTH}，预期 ${SERIAL_CHARS}；"
+        "generateFtdiUsbSerial.cmake: 串号后缀 '${SERIAL_SUFFIX}' "
+        "长度为 ${SUFFIX_LENGTH}，预期 ${SERIAL_CHARS}；"
         "长度变化会破坏 FTDI_USB_SERIAL_DESC_SIZE 契约")
 endif()
 
@@ -60,7 +68,7 @@ set(DIGIT_UTF16
 set(UTF16_BYTES "")
 set(INDEX 0)
 while(INDEX LESS SERIAL_CHARS)
-    string(SUBSTRING "${BUILD_STAMP}" ${INDEX} 1 CHAR)
+    string(SUBSTRING "${SERIAL_SUFFIX}" ${INDEX} 1 CHAR)
     if(NOT CHAR MATCHES "^[0-9]$")
         message(FATAL_ERROR
             "generateFtdiUsbSerial.cmake: 时间戳里出现非数字字符 '${CHAR}'")
@@ -73,12 +81,12 @@ while(INDEX LESS SERIAL_CHARS)
     math(EXPR INDEX "${INDEX} + 1")
 endwhile()
 
-file(WRITE "${OUTPUT_FILE}"
+set(HEADER_CONTENT
 "/*
- * 本文件由 cmake/generateFtdiUsbSerial.cmake 自动生成，每次构建都会重写。
+ * 本文件由 cmake/generateFtdiUsbSerial.cmake 自动生成，内容变化时更新。
  * 不要手工编辑，也不要提交进仓库。
  *
- * 构建时间（UTC）：${BUILD_STAMP}
+ * ${SERIAL_DESCRIPTION}
  * 用途：拼接 FtdiUsbSerialDescriptor 里 'CH32_FTDI_' 之后的 ${SERIAL_CHARS} 字符后缀。
  */
 #ifndef CH32_FT232_FTDI_USB_BUILD_SERIAL_H
@@ -86,7 +94,7 @@ file(WRITE "${OUTPUT_FILE}"
 
 /* 后缀字符数。ft232Descriptor.c 的静态断言用它复核描述符总长。 */
 #define FTDI_USB_BUILD_SERIAL_SUFFIX_LENGTH ${SERIAL_CHARS}
-#define FTDI_USB_BUILD_SERIAL_ASCII \"CH32_FTDI_${BUILD_STAMP}\"
+#define FTDI_USB_BUILD_SERIAL_ASCII \"CH32_FTDI_${SERIAL_SUFFIX}\"
 
 /* ${SERIAL_CHARS} 个 UTF-16LE 字符 = ${SERIAL_CHARS} * 2 字节，正好补足 FTDI_USB_SERIAL_DESC_SIZE(46)。 */
 #define FTDI_USB_BUILD_SERIAL_SUFFIX_UTF16 \\
@@ -94,4 +102,11 @@ ${UTF16_BYTES}
 #endif /* CH32_FT232_FTDI_USB_BUILD_SERIAL_H */
 ")
 
-message(STATUS "FTDI USB 序列号后缀（UTC）：${BUILD_STAMP}")
+if(EXISTS "${OUTPUT_FILE}")
+    file(READ "${OUTPUT_FILE}" PREVIOUS_CONTENT)
+endif()
+if(NOT EXISTS "${OUTPUT_FILE}" OR NOT PREVIOUS_CONTENT STREQUAL HEADER_CONTENT)
+    file(WRITE "${OUTPUT_FILE}" "${HEADER_CONTENT}")
+endif()
+
+message(STATUS "FTDI USB 序列号：CH32_FTDI_${SERIAL_SUFFIX}；时间戳=${WITH_TIMESTAMP}")
