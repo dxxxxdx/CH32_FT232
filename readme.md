@@ -1,8 +1,21 @@
 # CH32-FT232
 
+简体中文 | [English](readme_en.md)
+
 这是一个用 CH32 模拟 FT232/FT2232、给 FPGA 当下载器用的小项目。
 
 项目的目标很朴素：两块钱能解决的烧录器，就直接板载或者随手丢一个，没必要整得太贵。
+
+## 预编译固件
+
+下面两份 HEX 可直接烧录到 **CH32V203G6U6**，无需自行编译。按实际 GPIO 接线选择预设，完整配置见旁边的 TXT：
+
+| 目录 / 预设 | TCK | TMS | TDI | TDO | 下载 | 引脚说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| config1 / 20PINOUT | PA6 | PA5 | PA4 | PA2 | [HEX](HEX/config1/CH32_FT232_20PINOUT.hex) | [TXT](HEX/config1/README.txt) |
+| config2 / 22PINOUT | PA6 | PA7 | PA5 | PA4 | [HEX](HEX/config2/CH32_FT232_22PINOUT.hex) | [TXT](HEX/config2/README.txt) |
+
+两版均开启 **PB6/TX、PB7/RX，115200 8N1** 串口转发；运行灯、ACM 调试和 USB 串号时间戳均关闭。需要自定义引脚时，再使用 PinSelectGUI 并重新编译。
 
 ## 你需要知道的
 
