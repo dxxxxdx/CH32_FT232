@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 #include "boardtype/BoardConfig.h"
-#include "byteStreamPort.h"
 
 typedef enum
 {
@@ -24,42 +23,26 @@ typedef enum
     UART_FORWARD_SERVICE_UART_OVERRUN_FAULT
 } UartForwardServiceResult;
 
-typedef struct
-{
-    const ByteStreamPort *const usb;
-    const ByteStreamPort *const uart;
-    const uint16_t transfer_size;
-} UartForwardServiceConfig;
-
-typedef struct
-{
-    volatile uint8_t last_result;
-} UartForwardServiceState;
-
-typedef struct
-{
-    const UartForwardServiceConfig *const config;
-    UartForwardServiceState *const state;
-} UartForwardService;
-
-void UartForwardService_Init(const UartForwardService *self);
-UartForwardServiceResult UartForwardService_Service(
-    const UartForwardService *self);
-
 #if UART_FORWARD_ENABLED != 0U
+/* GPIO 就绪后启动固定 UART 和 CDC 数据面，清除上次轮询结果。 */
 void UartForwardService0_Init(void);
+/* 推进 DMA，再分别搬运两个方向；只有目标接收成功才消费源数据。 */
 void UartForwardService0_Poll(void);
+/* 读取最近一次 Poll 的结果；保留详细故障和断开时丢弃数据的状态供检查。 */
 UartForwardServiceResult UartForwardService0_LastResult(void);
 #else
 /* 关闭转发时 main 仍维持固定服务拓扑；空实现不会引用 CDC、USART 或 DMA。 */
+/* 编译关闭时无需初始化任何转发资源。 */
 static inline void UartForwardService0_Init(void)
 {
 }
 
+/* 编译关闭时主循环调用为空，不访问收发硬件。 */
 static inline void UartForwardService0_Poll(void)
 {
 }
 
+/* 编译关闭时固定报告空闲。 */
 static inline UartForwardServiceResult UartForwardService0_LastResult(void)
 {
     return UART_FORWARD_SERVICE_IDLE;

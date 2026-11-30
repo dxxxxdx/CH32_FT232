@@ -34,10 +34,13 @@ static void jtag_tx_put(const JTAGManager *const self, uint8_t value);
 
 JTAG_MANAGER_DEFINE(JTAGManager0, JtagIo0);
 
+/* 执行当前 RX 批次直至输入耗尽或发生故障；未完成的命令保留相位，
+ * 留待下一批继续。无故障时清空已消费的 RX 索引，回复留在 TX 队列。
+ */
 JtagServiceResult JTAGManager_Service(const JTAGManager *const self)
 {
     JtagServiceWork work = {
-        .input_left = self->config->rx->ops->used(self->config->rx),
+        .input_left = JtagRingBuffer_Used(self->config->rx),
         .suppress_gpio = 0U,
         .toggle_hook_fired = 0U
     };
@@ -70,14 +73,17 @@ JtagServiceResult JTAGManager_Service(const JTAGManager *const self)
         return JTAG_SERVICE_SEQUENCE_FAULT;
     }
     /* BL702 每批从 RX[0] 开始；只复位空队列，跨包命令和 DR32 暂存保留。 */
-    self->config->rx->ops->clear(self->config->rx);
+    JtagRingBuffer_Clear(self->config->rx);
     return (self->state->mpsse.phase == JTAG_MPSSE_COMMAND)
                ? JTAG_SERVICE_IDLE : JTAG_SERVICE_WAIT_RX;
 }
 
+/* 在消费命令或输出 GPIO 前确认回复空间；不足时进入明确故障，
+ * 不覆盖旧回复，也不继续执行无法保存读回结果的操作。
+ */
 static uint8_t jtag_require_tx(const JTAGManager *const self, uint16_t length)
 {
-    if (self->config->tx->ops->free(self->config->tx) < length) {
+    if (JtagRingBuffer_Free(self->config->tx) < length) {
         /* BL702 忽略 Ring_Buffer_Write_Byte 的结果。CH32 保留明确故障，
          * 不覆盖旧回复，也不通过页内解锁/回包把一个执行批次拆开。
          */
@@ -87,6 +93,7 @@ static uint8_t jtag_require_tx(const JTAGManager *const self, uint16_t length)
     return 1U;
 }
 
+/* 在本批第一次实际输出时钟前触发活动钩子，同批后续输出不重复通知。 */
 static void jtag_toggle_begin(JtagServiceWork *const work)
 {
     if (work->toggle_hook_fired == 0U) {
@@ -95,22 +102,27 @@ static void jtag_toggle_begin(JtagServiceWork *const work)
     }
 }
 
+/* 消费 RX 的一个字节，同时减少本轮输入计数，使解析只处理本批已有数据。 */
 static uint8_t jtag_rx_take(const JTAGManager *const self, JtagServiceWork *const work)
 {
-    const uint8_t value = self->config->rx->ops->take(self->config->rx);
+    const uint8_t value = JtagRingBuffer_Take(self->config->rx);
 
     work->input_left--;
     return value;
 }
 
+/* 追加一个裸回复字节；调用方已检查容量，FTDI 状态头由 USB 层补齐。 */
 static void jtag_tx_put(const JTAGManager *const self, uint8_t value)
 {
-    self->config->tx->ops->put(self->config->tx, value);
+    JtagRingBuffer_Put(self->config->tx, value);
 }
 
+/* 识别队首 opcode，转入收参数相位，或处理固定回复、无需动作和未知命令；
+ * 需要回复时先确认容量，再消费 opcode，避免故障后重复消费或丢回复。
+ */
 static void jtag_process_command(const JTAGManager *const self, JtagServiceWork *const work)
 {
-    const uint8_t opcode = self->config->rx->ops->front(self->config->rx);
+    const uint8_t opcode = JtagRingBuffer_Front(self->config->rx);
 
     if (JtagGowinFlash_BeginCommand(self, opcode) == 0U) {
         self->state->mpsse.phase = JTAG_MPSSE_SEQUENCE_FAULT;
@@ -176,6 +188,9 @@ static void jtag_process_command(const JTAGManager *const self, JtagServiceWork 
     }
 }
 
+/* 每次接收一个参数；参数收齐后结束配置命令，或计算长度并转入移位相位。
+ * 参数不足时保留计数，允许命令跨 USB 批次继续接收。
+ */
 static void jtag_process_arguments(const JTAGManager *const self, JtagServiceWork *const work)
 {
     self->state->mpsse.arguments[self->state->mpsse.argument_count] = jtag_rx_take(self, work);
@@ -209,6 +224,9 @@ static void jtag_process_arguments(const JTAGManager *const self, JtagServiceWor
     }
 }
 
+/* 消费一个移位数据字节，先按 Gowin 规则处理准备时钟、暂存和提交，
+ * 普通路径再执行 TMS/LSB/MSB 输出；需要读回时将结果放入 TX 并推进剩余长度。
+ */
 static void jtag_process_shift(const JTAGManager *const self, JtagServiceWork *const work)
 {
     const uint8_t opcode = self->state->mpsse.opcode;
@@ -300,6 +318,9 @@ static void jtag_process_shift(const JTAGManager *const self, JtagServiceWork *c
     jtag_shift_consumed(self);
 }
 
+/* 在 DR32 数据及退出后缀已收齐后，按既定顺序输出进入、32 位数据、
+ * 返回 Idle 和本地等待；执行期间不再读取 RX 或穿插命令解析。
+ */
 static void jtag_commit_dr32(const JTAGManager *const self, uint8_t exit_data)
 {
     const JtagIo *const io = self->config->io;
@@ -333,6 +354,7 @@ static void jtag_commit_dr32(const JTAGManager *const self, uint8_t exit_data)
     }
 }
 
+/* 按位命令或字节命令更新剩余长度；本条移位结束后清除长时钟抑制并等待新 opcode。 */
 static void jtag_shift_consumed(const JTAGManager *const self)
 {
     if ((self->state->mpsse.opcode & MPSSE_BIT_MODE) != 0U) {

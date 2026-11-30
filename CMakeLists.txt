@@ -93,8 +93,15 @@ if(DEFINED BOARD_TYPE OR DEFINED UART_FORWARD_PORT_SELECT OR DEFINED UART_FORWAR
     message(STATUS "Legacy board/UART options are ignored; hardware comes from userconfig.cmake")
 endif()
 
-option(RUN_LED_ENABLE "Enable the selected board's run LED" OFF)
+option(RUN_LED_ENABLE "Enable the selected board's LED" ${PINSELECT_DEFAULT_RUN_LED_ENABLE})
 option(JTAG_ACM_TRACE "Use CDC ACM exclusively for deferred JTAG diagnostics" OFF)
+option(SPI_UART_SCREEN "Display UART RX on the ST7735S screen (requires UART forwarding)" ${PINSELECT_DEFAULT_SPI_UART_SCREEN})
+# GUI 保存的明确选择优先于旧缓存；旧配置缺少这两项时仍兼容原命令行参数。
+foreach(_feature IN ITEMS RUN_LED_ENABLE SPI_UART_SCREEN)
+    if(NOT "${PINSELECT_${_feature}}" STREQUAL "")
+        set(${_feature} "${PINSELECT_${_feature}}")
+    endif()
+endforeach()
 set(UART_FORWARD_BUILD_ENABLED OFF)
 if(PINSELECT_HAS_UART)
     set(UART_FORWARD_BUILD_ENABLED ON)
@@ -109,13 +116,19 @@ if(JTAG_ACM_TRACE)
     set(UART_FORWARD_BUILD_ENABLED OFF)
     message(STATUS "JTAG ACM trace = ON; CDC reserved for diagnostics")
 endif()
-if(RUN_LED_ENABLE AND NOT PINSELECT_MODE STREQUAL "20PINOUT")
+# 屏幕依附 UART 转发；只向固件发布最终生效的 0/1，不改变用户保存的请求值。
+set(SPI_UART_SCREEN_BUILD_ENABLED 0)
+if(SPI_UART_SCREEN AND UART_FORWARD_BUILD_ENABLED)
+    set(SPI_UART_SCREEN_BUILD_ENABLED 1)
+endif()
+if(RUN_LED_ENABLE AND NOT PINSELECT_HAS_RUN_LED)
     message(FATAL_ERROR "The selected configuration has no run LED; set RUN_LED_ENABLE=OFF")
 endif()
 message(STATUS "Final config file = ${PINSELECT_CONFIG_FILE}")
 message(STATUS "Board preset = ${PINSELECT_MODE}")
 message(STATUS "JTAG: TCK=${PINSELECT_TCK}, TMS=${PINSELECT_TMS}, TDI=${PINSELECT_TDI}, TDO=${PINSELECT_TDO}")
 message(STATUS "UART route = ${PINSELECT_UART_DESCRIPTION}; forwarding=${UART_FORWARD_BUILD_ENABLED}; 115200 8N1")
+message(STATUS "SPI_UART_SCREEN = ${SPI_UART_SCREEN_BUILD_ENABLED} (requested=${SPI_UART_SCREEN})")
 message(STATUS "USB: DM=PA11, DP=PA12")
 message(STATUS "Run LED = ${RUN_LED_ENABLE}; JTAG ACM trace = ${JTAG_ACM_TRACE}")
 message(STATUS "FTDI USB serial timestamp = ${PINSELECT_USB_SERIAL_TIMESTAMP} (UTC); OFF uses a fixed serial")
@@ -171,21 +184,29 @@ file(GLOB PROJECT_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/WCHLIB/Peripheral/src/*.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/WCHLIB/User/*.c"
 )
-if(NOT UART_FORWARD_BUILD_ENABLED AND NOT JTAG_ACM_TRACE)
-    list(REMOVE_ITEM PROJECT_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/BSP/usb_bsp/ft232CdcPort.c")
-endif()
-
 add_executable(${TARGET_NAME}
         main.c
         ${PROJECT_SOURCES}
         WCHLIB/Startup/startup_ch32v20x_D6.S
         BSP/boardtype/BoardConfig.h
+        BSP/uart_forward/uartDma.h
 )
 if(UART_FORWARD_BUILD_ENABLED)
     target_sources(${TARGET_NAME} PRIVATE
-            BSP/uart_forward/uart2DmaPort.c
+            BSP/uart_forward/uartDma.c
             BSP/uart_forward/uartForwardService.c
     )
+endif()
+if(SPI_UART_SCREEN_BUILD_ENABLED)
+    target_sources(${TARGET_NAME} PRIVATE
+            BSP/SPI/ScreenBuffer.c
+            BSP/SPI/ScreenBuffer.h
+            BSP/SPI/st7735s.c
+            BSP/SPI/st7735s_HW.c
+            BSP/SPI/displayer.c
+            BSP/SPI/ascii_font.c
+    )
+    target_include_directories(${TARGET_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/BSP/SPI")
 endif()
 if(JTAG_ACM_TRACE)
     target_sources(${TARGET_NAME} PRIVATE diagnostics/jtagTrace.c)
@@ -241,6 +262,7 @@ target_compile_definitions(${TARGET_NAME} PRIVATE
         CH32V20x_D6
         ${PINSELECT_BOARD_DEFINE}
         UART_FORWARD_ENABLED=$<BOOL:${UART_FORWARD_BUILD_ENABLED}>
+        SPI_UART_SCREEN=${SPI_UART_SCREEN_BUILD_ENABLED}
         RUN_LED_ENABLED=$<BOOL:${RUN_LED_ENABLE}>
         JTAG_ACM_TRACE_ENABLED=$<BOOL:${JTAG_ACM_TRACE}>
 )
@@ -284,6 +306,20 @@ if(COPY_ELF_TO_SOURCE)
     )
 endif()
 
+# 链接后分析本次 ELF，报告放在构建目录；未安装 eanaly 时不影响正常构建。
+find_program(EANALY_EXECUTABLE NAMES eanaly)
+if(EANALY_EXECUTABLE)
+    add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+            COMMAND "${EANALY_EXECUTABLE}" "$<TARGET_FILE:${TARGET_NAME}>"
+            BYPRODUCTS
+                "${CMAKE_CURRENT_BINARY_DIR}/elf_layout_output/sections.csv"
+                "${CMAKE_CURRENT_BINARY_DIR}/elf_layout_output/symbols.csv"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+            COMMENT "Analyzing ELF memory layout with eanaly..."
+            VERBATIM
+    )
+endif()
+
 # 保持 CH32_FT232 为 CLion 的直接构建目标，所有产物生成后再打印。
 # 使用本次配置解析后的值，确保摘要与已编译宏一致，不在构建末尾重读文件。
 add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
@@ -294,6 +330,7 @@ add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
             "JTAG: TCK=${PINSELECT_TCK}  TMS=${PINSELECT_TMS}  TDI=${PINSELECT_TDI}  TDO=${PINSELECT_TDO}"
         COMMAND "${CMAKE_COMMAND}" -E echo
             "UART: ${PINSELECT_UART_DESCRIPTION} | 转发=${UART_FORWARD_BUILD_ENABLED} | 115200 8N1"
+        COMMAND "${CMAKE_COMMAND}" -E echo "SPI UART 屏幕: ${SPI_UART_SCREEN_BUILD_ENABLED}"
         COMMAND "${CMAKE_COMMAND}" -E echo "USB: DM=PA11  DP=PA12"
         COMMAND "${CMAKE_COMMAND}" -E echo "USB 串号时间戳=${PINSELECT_USB_SERIAL_TIMESTAMP}（UTC）"
         COMMAND "${CMAKE_COMMAND}" -E echo

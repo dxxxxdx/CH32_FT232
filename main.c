@@ -6,6 +6,9 @@
 #include "uartForwardService.h"
 #include "SystemTimebase.h"
 #include "jtagTrace.h"
+#if SPI_UART_SCREEN
+#include "SPI/ScreenBuffer.h"
+#endif
 
 int main(void)
 {
@@ -15,6 +18,9 @@ int main(void)
 
     BoardGpio_Init(&BoardGpio0);
     LedInstances_Init();
+#if SPI_UART_SCREEN
+    ScreenBuffer_Init(&ScreenBuffer0);
+#endif
     Ft232Usbd_Init(&Ft232Usbd0);
     FtdiJtagService0_Init();
     UartForwardService0_Init();
@@ -27,6 +33,9 @@ int main(void)
     {
         FtdiJtagService0_Poll();
         UartForwardService0_Poll();
+#if SPI_UART_SCREEN
+        ScreenBuffer_Poll(&ScreenBuffer0);
+#endif
         JtagTrace_Poll(&JtagTrace0);
         LedInstances_Service();
     }

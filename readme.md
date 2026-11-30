@@ -17,6 +17,37 @@
 
 两版均开启 **PB6/TX、PB7/RX，115200 8N1** 串口转发；运行灯、ACM 调试和 USB 串号时间戳均关闭。需要自定义引脚时，再使用 PinSelectGUI 并重新编译。
 
+## ELF 内存占用
+
+构建会生成 `CH32_FT232.elf`。如果 PATH 中能找到 `eanaly`，每次链接后会自动将该 ELF 交给分析器，在构建目录的 `elf_layout_output/` 下生成 `sections.csv`（段占用）和 `symbols.csv`（函数、变量占用）。未安装分析器时，固件仍可正常构建。
+
+## UART 转发代码
+
+- `BSP/uart_forward/uartDma.c`、`uartDma.h`：板级 USART/DMA 配置、RX/TX 环形缓冲和具体故障，接口均为普通函数。
+- `BSP/uart_forward/uartForwardService.c`、`uartForwardService.h`：固定连接 UART 与 USB CDC，两个方向分别搬运；目标接收成功后才消费源数据，USB 未就绪时保持原有丢弃旧 UART 输入的策略。
+
+CDC 直接使用 `ft232Usbd` 的字节收发接口，不再经过通用端口或适配层。函数注释说明用途、缓冲归属和调用条件；关闭转发后，主循环入口保留空实现。
+
+`SPI_UART_SCREEN` 在旧板型默认关闭，独立新预设 `SCREENSHOW20PINOUT` 默认开启屏幕和接收灯。GUI 保存的 `USER_SPI_UART_SCREEN`、`USER_RUN_LED_ENABLE` 优先于 CMake 缓存；旧配置缺少这些项时，仍可用 `-DSPI_UART_SCREEN=1` 请求开启。只有 UART 转发启用时，固件中的屏幕宏才为 1，否则强制为 0。SCK/MOSI 固定为 SPI1 重映射的 PB3/PB5；CS/DC/RST 默认按网表使用 PB4/PA14/PA13，可在板型头覆盖整组端口、时钟和引脚配置。默认控制脚占用 PA13/PA14，因此启用时会关闭 MCU 的 SWD/JTAG 调试复用。`BoardGpio_Init` 统一准备 GPIO，`ScreenBuffer_Init` 在 UART 接收启动之前复位屏幕并清屏。
+
+屏幕沿用 `tmp/dev` 中的 ST7735S 80×160 竖屏、RGB565、5×7 ASCII 字库和 8×8 字符单元（10 列×20 行）。黑字白底，支持 CR/LF/TAB、自动换行和满屏上滚；NUL 不显示，其他非 ASCII 字节显示 `?`，不解析中文或 ANSI 终端指令。原 80×8 的 `uint16_t line_buffer` 完整保留（1280 B），内部 `ring[DISPLAYER_RING_SIZE]` 为 128 B，留一个空槽后可排队 127 字节。
+
+主循环的数据路线是 `UART RX DMA → 独立屏幕读取位置 → 128 B 字符环 → 字形/滚动 → SPI1 TX DMA3`，与 USB 的读取位置共用原 512 B UART DMA 缓冲，不复制第二份大接收环。离线、USB 未配置或 CDC 未打开时，屏幕照常接收 FPGA 的固定 115200 8N1 日志；电脑打开 CDC 后两路分别读取，每个字节只显示一次。屏幕启用时用 DTR 判断电脑是否打开 CDC，未打开就丢弃 USB 那一路旧日志，USB 下发 UART 仍可使用；屏幕关闭时保留原转发行为。屏幕不会显示电脑发往 FPGA 的数据。
+
+SPI1 单线发送、模式 0、MSB first，当前 144 MHz PCLK2 除 16 为 9 MHz；DMA1 通道 3 只搬像素，主循环查询 DMA 完成且 SPI 线空闲后才释放 CS/复用图像缓冲，不增加中断。UART 收发仍使用原 DMA 通道。字库和固定配置明确放在 Flash。暂不提供接收溢出恢复；连续满速输入或长时间 JTAG 操作时仍可能触发原 UART 接收故障，屏幕自身 DMA 错误保留在 `st7735s.state->status`，屏幕接收故障可查 `UartDma_RxScreenGetFault(&UartDma0)`。
+
+在 GUI 选择 `SCREENSHOW20PINOUT` 并保存后，可单独建立屏幕构建目录，构建后会照常自动输出 eanaly 符号表：
+
+```sh
+python3 PinSelectGUI/pinselect.py
+cmake -S . -B build-screen
+cmake --build build-screen -j
+```
+
+关闭屏幕可在 GUI 取消勾选并保存，构建会自动重读配置；旧配置未保存功能项时也可用 `-DSPI_UART_SCREEN=0`。编译开关关闭时不链接屏幕模块、字库、图像缓冲或屏幕 RX 读取位置。
+
+`SCREENSHOW20PINOUT` 的 LED3 为 PA15 高电平点亮，网表中其阴极经 R5 接地。`Hook_UartReceived` 内的静态 SysTick 记录实现收到新字节后亮 0.5 秒，持续接收会续时；主循环调用零长度钩子检查熄灯。该板的接收事件直接来自 UART DMA 写入进度，不依赖 USB 或屏幕队列是否已消费。旧 `20PINOUT` 心跳灯配置保持独立。
+
 ## 你需要知道的
 
 1. 推荐型号是 **CH32V203G6U6**，目前不需要外部晶振。同为 CH32V203 的其他型号应该也能跑，不过 Flash、RAM、中断表和外设可能有区别，换型号时自己核对一下。
@@ -62,4 +93,3 @@
 18. 有5个star我会开源两个开发板的pcb文件
 
 > **最后提醒：**目前 JTAG 频率调节还不支持，上位机设置的速度会被直接忽略；MPSSE 指令也没有全部实现，只覆盖了现阶段实际用到的下载流程。换软件、换芯片或者玩冷门命令之前，先默认这里欠支持。
-

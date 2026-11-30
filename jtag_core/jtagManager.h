@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-/* 与 BL702 usb2uartjtag 的 JTAG 缓冲容量一致，USB 包长仍由 port 定义。 */
+/* 与 BL702 usb2uartjtag 的 JTAG 缓冲容量一致，USB 包长仍由 USB 层定义。 */
 #define JTAG_MANAGER_RX_BUFFER_SIZE (4096U)
 #define JTAG_MANAGER_TX_BUFFER_SIZE (1024U)
 
@@ -79,7 +79,7 @@ typedef struct {
 _Static_assert(sizeof(JtagState) <= 32U,
                "JTAG state exceeds the CH32V203G6 RAM budget");
 
-/* 描述符和配置放只读区；外接 ops 指向的 GPIO/RB 状态仍然可写。
+/* 描述符和配置放只读区；外接的 GPIO/RB 状态仍然可写。
  * 两个连接指针本身也锁定，Init 和 Service 均不能重新绑定内部对象。
  */
 typedef struct {
@@ -87,8 +87,8 @@ typedef struct {
     JtagState *const state;
 } JTAGManager;
 
-/* RX 4 KiB、TX 1 KiB 与 manager 分别静态装配。manager 只持有 RB 的 ops 边界，
- * 不再拥有或跨层访问数组和索引；GPIO 同样只通过 JtagIo 的命令级 ops 使用。
+/* RX 4 KiB、TX 1 KiB 与 manager 分别静态装配。manager 通过普通队列函数
+ * 访问缓冲，不直接修改数组和索引；GPIO 仍通过 JtagIo 的命令级 ops 使用。
  */
 #define JTAG_MANAGER_DEFINE(name, io_object)                                 \
     JTAG_RING_BUFFER_DEFINE(name##_rx, JTAG_MANAGER_RX_BUFFER_SIZE);          \
@@ -142,7 +142,7 @@ void JTAGManager_Reset(const JTAGManager *self);
 void JTAGManager_RxPurge(const JTAGManager *self);
 void JTAGManager_TxPurge(const JTAGManager *self);
 
-/* 每次接收一个 Full Speed bulk 包。批次选择由 service 按 BL702 页头规则
+/* 每次接收一个 Full Speed bulk 包。批次选择由 USB stream 按 BL702 页头规则
  * 决定；这里不解析 USB 边界，只保存连续 MPSSE 字节。单包必须为
  * 1..64 字节，空间不足返回 BACKPRESSURE 且不接收。
  */

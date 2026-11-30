@@ -1,4 +1,4 @@
-#include "uart2DmaPort.h"
+#include "uartDma.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -14,6 +14,8 @@
      UART_FORWARD_BAUD_RATE)
 #define UART_DMA_RX_BUFFER_MASK (UART_FORWARD_RX_BUFFER_SIZE - 1U)
 #define UART_DMA_TX_BUFFER_MASK (UART_FORWARD_TX_BUFFER_SIZE - 1U)
+#define UART_DMA_RX_FORWARD_OVERFLOW (1U)
+#define UART_DMA_RX_SCREEN_OVERFLOW  (2U)
 #define UART_DMA_STATUS_ERROR_MASK \
     ((uint16_t)(USART_STATR_PE | USART_STATR_FE | USART_STATR_NE | USART_STATR_ORE))
 #define UART_DMA_RX_CONFIG \
@@ -40,7 +42,7 @@ typedef struct
     const uint32_t tx_dma_complete_flag;
     const uint32_t tx_dma_error_flag;
     const uint16_t brr;
-} Uart2DmaConfig;
+} UartDmaConfig;
 
 typedef struct
 {
@@ -48,6 +50,12 @@ typedef struct
     uint8_t tx_buffer[UART_FORWARD_TX_BUFFER_SIZE];
     volatile uint32_t rx_wrap_count;
     uint32_t rx_consumed;
+#if BOARD_UART_RX_LED_HOOK && RUN_LED_ENABLED
+    uint32_t rx_notified;
+#endif
+#if SPI_UART_SCREEN
+    uint32_t rx_screen_consumed;
+#endif
     uint32_t tx_produced;
     uint32_t tx_consumed;
     uint16_t tx_dma_length;
@@ -56,33 +64,24 @@ typedef struct
     uint8_t uart_fault;
     uint8_t tx_dma_fault;
     uint8_t tx_dma_active;
-    uint8_t initialized;
-} Uart2DmaState;
+} UartDmaState;
 
-typedef struct
+struct UartDma
 {
-    const Uart2DmaConfig *const config;
-    Uart2DmaState *const state;
-} Uart2Dma;
+    const UartDmaConfig *const config;
+    UartDmaState *const state;
+};
 
-static void uart2_dma_enable(const ByteStreamPort *self);
-static void uart2_dma_service(const ByteStreamPort *self);
-static uint8_t uart2_dma_is_ready(const ByteStreamPort *self);
-static ByteStreamPortFault uart2_dma_fault(const ByteStreamPort *self);
-static uint16_t uart2_dma_rx_peek(const ByteStreamPort *self,
-                                  const uint8_t **data);
-static void uart2_dma_rx_consume(const ByteStreamPort *self, uint16_t length);
-static ByteStreamPortResult uart2_dma_tx_write(const ByteStreamPort *self,
-                                               const uint8_t *data,
-                                               uint16_t length);
-static void uart2_dma_configure(const Uart2Dma *self);
-static void uart2_dma_service_uart_errors(const Uart2Dma *self);
-static void uart2_dma_service_tx(const Uart2Dma *self);
-static void uart2_dma_start_tx(const Uart2Dma *self);
-static uint32_t uart2_dma_rx_produced(const Uart2Dma *self);
+static void uart_dma_configure(const UartDma *self);
+static void uart_dma_service_uart_errors(const UartDma *self);
+static void uart_dma_service_tx(const UartDma *self);
+static void uart_dma_start_tx(const UartDma *self);
+static uint32_t uart_dma_rx_produced(const UartDma *self);
+static uint16_t uart_dma_rx_peek(const UartDma *self, uint32_t consumed,
+                                 uint8_t overflow_mask, const uint8_t **data);
 
 /* 外设、DMA 和中断与 GPIO 使用同一份板级路由。 */
-static const Uart2DmaConfig uart2_dma_config UART_DMA_FLASH = {
+static const UartDmaConfig uart_dma_config UART_DMA_FLASH = {
     .usart = BOARD_UART_PERIPHERAL,
     .dma = BOARD_UART_DMA,
     .rx_dma = BOARD_UART_RX_DMA,
@@ -101,107 +100,101 @@ static const Uart2DmaConfig uart2_dma_config UART_DMA_FLASH = {
     .brr = (uint16_t)UART_DMA_BRR_VALUE
 };
 
-static Uart2DmaState uart2_dma_state UART_DMA_BUFFER_ALIGNMENT;
+static UartDmaState uart_dma_state UART_DMA_BUFFER_ALIGNMENT;
 
-static const Uart2Dma uart2_dma UART_DMA_FLASH = {
-    .config = &uart2_dma_config,
-    .state = &uart2_dma_state
+const UartDma UartDma0 UART_DMA_FLASH = {
+    .config = &uart_dma_config,
+    .state = &uart_dma_state
 };
 
-static const ByteStreamPortOps uart2_dma_ops UART_DMA_FLASH = {
-    .enable = uart2_dma_enable,
-    .service = uart2_dma_service,
-    .is_ready = uart2_dma_is_ready,
-    .fault = uart2_dma_fault,
-    .rx_peek = uart2_dma_rx_peek,
-    .rx_consume = uart2_dma_rx_consume,
-    .tx_write = uart2_dma_tx_write
-};
-
-const ByteStreamPort UartDmaPort0 UART_DMA_FLASH = {
-    .ops = &uart2_dma_ops,
-    .context = &uart2_dma
-};
-
-static const Uart2Dma *uart2_dma_from_port(const ByteStreamPort *const self)
+/* 复位收发计数和故障后启动循环 RX DMA；只初始化运行状态，不重新绑定硬件。 */
+void UartDma_Init(const UartDma *const self)
 {
-    return (const Uart2Dma *)self->context;
-}
-
-static void uart2_dma_enable(const ByteStreamPort *const self)
-{
-    const Uart2Dma *const uart = uart2_dma_from_port(self);
-    Uart2DmaState *const state = uart->state;
+    UartDmaState *const state = self->state;
 
     state->rx_wrap_count = 0U;
     state->rx_consumed = 0U;
+#if BOARD_UART_RX_LED_HOOK && RUN_LED_ENABLED
+    state->rx_notified = 0U;
+#endif
+#if SPI_UART_SCREEN
+    state->rx_screen_consumed = 0U;
+#endif
     state->tx_produced = 0U;
     state->tx_consumed = 0U;
     state->tx_dma_length = 0U;
     state->rx_dma_fault = 0U;
     state->rx_overflow_fault = 0U;
-    state->uart_fault = BYTE_STREAM_PORT_FAULT_NONE;
+    state->uart_fault = UART_DMA_FAULT_NONE;
     state->tx_dma_fault = 0U;
     state->tx_dma_active = 0U;
-    state->initialized = 0U;
 
-    uart2_dma_configure(uart);
+    uart_dma_configure(self);
     __asm volatile ("" ::: "memory");
-    state->initialized = 1U;
 }
 
-static void uart2_dma_service(const ByteStreamPort *const self)
+/* 主循环记录 UART 错误，按板型通知物理接收事件，再回收并推进 TX DMA。 */
+void UartDma_Service(const UartDma *const self)
 {
-    const Uart2Dma *const uart = uart2_dma_from_port(self);
-
-    uart2_dma_service_uart_errors(uart);
-    uart2_dma_service_tx(uart);
+    uart_dma_service_uart_errors(self);
+#if BOARD_UART_RX_LED_HOOK && RUN_LED_ENABLED
+    /* 接收事件由实际 DMA 生产进度产生，与 USB 忙、屏幕队列或串口是否打开无关。
+     * 这只是钩子通知位置，不参与两路读取或归还 DMA 字节。
+     */
+    const uint32_t produced = uart_dma_rx_produced(self);
+    const uint32_t received = produced - self->state->rx_notified;
+    if (received != 0U)
+    {
+        self->state->rx_notified = produced;
+        Hook_UartReceived((received > UINT16_MAX) ? UINT16_MAX : (uint16_t)received);
+    }
+#endif
+    uart_dma_service_tx(self);
 }
 
-static uint8_t uart2_dma_is_ready(const ByteStreamPort *const self)
+/* 按 RX DMA、RX 溢出、UART、TX DMA 的顺序报告首个故障，不清除任何状态。 */
+UartDmaFault UartDma_GetFault(const UartDma *const self)
 {
-    const Uart2DmaState *const state = uart2_dma_from_port(self)->state;
-
-    return ((state->initialized != 0U) && (state->rx_dma_fault == 0U) &&
-            (state->rx_overflow_fault == 0U) &&
-            (state->uart_fault == BYTE_STREAM_PORT_FAULT_NONE) &&
-            (state->tx_dma_fault == 0U)) ? 1U : 0U;
-}
-
-static ByteStreamPortFault uart2_dma_fault(const ByteStreamPort *const self)
-{
-    const Uart2DmaState *const state = uart2_dma_from_port(self)->state;
+    const UartDmaState *const state = self->state;
 
     if (state->rx_dma_fault != 0U)
     {
-        return BYTE_STREAM_PORT_FAULT_RX_DMA;
+        return UART_DMA_FAULT_RX_DMA;
     }
-    if (state->rx_overflow_fault != 0U)
+    if ((state->rx_overflow_fault & UART_DMA_RX_FORWARD_OVERFLOW) != 0U)
     {
-        return BYTE_STREAM_PORT_FAULT_RX_OVERFLOW;
+        return UART_DMA_FAULT_RX_OVERFLOW;
     }
-    if (state->uart_fault != BYTE_STREAM_PORT_FAULT_NONE)
+    if (state->uart_fault != UART_DMA_FAULT_NONE)
     {
-        return (ByteStreamPortFault)state->uart_fault;
+        return (UartDmaFault)state->uart_fault;
     }
-    return (state->tx_dma_fault != 0U) ? BYTE_STREAM_PORT_FAULT_TX_DMA
-                                      : BYTE_STREAM_PORT_FAULT_NONE;
+    return (state->tx_dma_fault != 0U) ? UART_DMA_FAULT_TX_DMA
+                                     : UART_DMA_FAULT_NONE;
 }
 
-static uint16_t uart2_dma_rx_peek(const ByteStreamPort *const self,
-                                  const uint8_t **const data)
+/* USB 转发只读取自己的位置；屏幕有独立读取位置，不等待 USB 复制完成。 */
+uint16_t UartDma_RxPeek(const UartDma *const self,
+                        const uint8_t **const data)
 {
-    const Uart2Dma *const uart = uart2_dma_from_port(self);
-    Uart2DmaState *const state = uart->state;
-    const uint32_t produced = uart2_dma_rx_produced(uart);
-    const uint32_t available = produced - state->rx_consumed;
+    return uart_dma_rx_peek(self, self->state->rx_consumed,
+                            UART_DMA_RX_FORWARD_OVERFLOW, data);
+}
+
+/* 快照 DMA 生产位置，借用当前接收方尚未消费的连续数据；溢出只标记对应接收方。 */
+static uint16_t uart_dma_rx_peek(const UartDma *const self, uint32_t consumed,
+                                 uint8_t overflow_mask, const uint8_t **const data)
+{
+    UartDmaState *const state = self->state;
+    const uint32_t produced = uart_dma_rx_produced(self);
+    const uint32_t available = produced - consumed;
     uint16_t contiguous;
     uint16_t read_pos;
 
     if (available > UART_FORWARD_RX_BUFFER_SIZE)
     {
         /* 循环 DMA 已追过消费端，旧字节不再可信，必须在 UART 边界显式报错。 */
-        state->rx_overflow_fault = 1U;
+        state->rx_overflow_fault |= overflow_mask;
         *data = (const uint8_t *)0;
         return 0U;
     }
@@ -211,7 +204,7 @@ static uint16_t uart2_dma_rx_peek(const ByteStreamPort *const self,
         return 0U;
     }
 
-    read_pos = (uint16_t)(state->rx_consumed & UART_DMA_RX_BUFFER_MASK);
+    read_pos = (uint16_t)(consumed & UART_DMA_RX_BUFFER_MASK);
     contiguous = (uint16_t)(UART_FORWARD_RX_BUFFER_SIZE - read_pos);
     if ((uint32_t)contiguous > available)
     {
@@ -222,45 +215,68 @@ static uint16_t uart2_dma_rx_peek(const ByteStreamPort *const self,
     return contiguous;
 }
 
-static void uart2_dma_rx_consume(const ByteStreamPort *const self,
-                                 uint16_t length)
+/* 推进 USB 转发的 RX 位置；普通板在这里触发钩子，接收灯板已按 DMA 进度通知。 */
+void UartDma_RxConsume(const UartDma *const self, uint16_t length)
 {
-    const Uart2Dma *const uart = uart2_dma_from_port(self);
-
     /* consumed 只由主循环写，DMA 与中断只推进生产端，不需要扩大临界区。 */
-    uart->state->rx_consumed += length;
+    self->state->rx_consumed += length;
+#if !(BOARD_UART_RX_LED_HOOK && RUN_LED_ENABLED)
     Hook_UartReceived(length);
+#endif
 }
 
-static ByteStreamPortResult uart2_dma_tx_write(
-    const ByteStreamPort *const self,
+#if SPI_UART_SCREEN
+/* 从同一 DMA 环借出屏幕尚未读取的数据，不读取 USB 事务或 USB 的消费位置。 */
+uint16_t UartDma_RxScreenPeek(const UartDma *const self,
+                              const uint8_t **const data)
+{
+    return uart_dma_rx_peek(self, self->state->rx_screen_consumed,
+                            UART_DMA_RX_SCREEN_OVERFLOW, data);
+}
+
+/* 两个消费位置都只由 UART 驱动修改；屏幕队列接收多少，就推进多少。 */
+void UartDma_RxScreenConsume(const UartDma *const self, uint16_t length)
+{
+    self->state->rx_screen_consumed += length;
+}
+
+/* 共享物理 RX 错误，但分别记录读取超时；屏幕故障不会阻断 USB，反向亦然。 */
+UartDmaFault UartDma_RxScreenGetFault(const UartDma *const self)
+{
+    if (self->state->rx_dma_fault != 0U)
+    {
+        return UART_DMA_FAULT_RX_DMA;
+    }
+    if ((self->state->rx_overflow_fault & UART_DMA_RX_SCREEN_OVERFLOW) != 0U)
+    {
+        return UART_DMA_FAULT_RX_OVERFLOW;
+    }
+    return (UartDmaFault)self->state->uart_fault;
+}
+#endif
+
+/* 将整段数据复制进 TX 环形队列，允许跨环尾；忙或故障时不改队列，发送由 Service 推进。 */
+UartDmaTxResult UartDma_TxWrite(
+    const UartDma *const self,
     const uint8_t *const data,
     uint16_t length)
 {
-    const Uart2Dma *const uart = uart2_dma_from_port(self);
-    Uart2DmaState *const state = uart->state;
+    UartDmaState *const state = self->state;
     const uint32_t used = state->tx_produced - state->tx_consumed;
     uint16_t write_pos;
     uint16_t first_length;
 
     if ((length == 0U) || (length > UART_FORWARD_TX_BUFFER_SIZE))
     {
-        return BYTE_STREAM_PORT_INVALID_LENGTH;
+        return UART_DMA_TX_INVALID_LENGTH;
     }
     if (data == (const uint8_t *)0)
     {
         __builtin_trap();
     }
-    if (state->initialized == 0U)
+    if (UartDma_GetFault(self) != UART_DMA_FAULT_NONE)
     {
-        return BYTE_STREAM_PORT_NOT_READY;
-    }
-    if ((state->rx_dma_fault != 0U) ||
-        (state->rx_overflow_fault != 0U) ||
-        (state->uart_fault != BYTE_STREAM_PORT_FAULT_NONE) ||
-        (state->tx_dma_fault != 0U))
-    {
-        return BYTE_STREAM_PORT_IO_FAULT;
+        return UART_DMA_TX_FAULT;
     }
     if (used > UART_FORWARD_TX_BUFFER_SIZE)
     {
@@ -268,7 +284,7 @@ static ByteStreamPortResult uart2_dma_tx_write(
     }
     if ((uint32_t)length > (UART_FORWARD_TX_BUFFER_SIZE - used))
     {
-        return BYTE_STREAM_PORT_TX_BUSY;
+        return UART_DMA_TX_BUSY;
     }
 
     write_pos = (uint16_t)(state->tx_produced & UART_DMA_TX_BUFFER_MASK);
@@ -285,12 +301,13 @@ static ByteStreamPortResult uart2_dma_tx_write(
     }
     __asm volatile ("" ::: "memory");
     state->tx_produced += length;
-    return BYTE_STREAM_PORT_OK;
+    return UART_DMA_TX_OK;
 }
 
-static void uart2_dma_configure(const Uart2Dma *const self)
+/* 按板级路由设置 USART 和两个 DMA 通道，只立即开启循环 RX；TX 等有数据后启动。 */
+static void uart_dma_configure(const UartDma *const self)
 {
-    const Uart2DmaConfig *const config = self->config;
+    const UartDmaConfig *const config = self->config;
 
     *BOARD_UART_DMA_CLOCK_REGISTER |= BOARD_UART_DMA_CLOCK_MASK;
     *config->peripheral_clock_enable |= config->peripheral_clock_mask;
@@ -325,7 +342,8 @@ static void uart2_dma_configure(const Uart2Dma *const self)
         (uint16_t)(USART_CTLR1_UE | USART_CTLR1_TE | USART_CTLR1_RE);
 }
 
-static void uart2_dma_service_uart_errors(const Uart2Dma *const self)
+/* 仅在出现硬件错误时读 DATAR 清错误条件并锁存原因，避免正常接收时与 DMA 抢数据。 */
+static void uart_dma_service_uart_errors(const UartDma *const self)
 {
     const uint16_t status = self->config->usart->STATR;
 
@@ -337,25 +355,26 @@ static void uart2_dma_service_uart_errors(const Uart2Dma *const self)
     (void)self->config->usart->DATAR;
     if ((status & USART_STATR_ORE) != 0U)
     {
-        self->state->uart_fault = BYTE_STREAM_PORT_FAULT_UART_OVERRUN;
+        self->state->uart_fault = UART_DMA_FAULT_OVERRUN;
     }
     else if ((status & USART_STATR_FE) != 0U)
     {
-        self->state->uart_fault = BYTE_STREAM_PORT_FAULT_UART_FRAMING;
+        self->state->uart_fault = UART_DMA_FAULT_FRAMING;
     }
     else if ((status & USART_STATR_NE) != 0U)
     {
-        self->state->uart_fault = BYTE_STREAM_PORT_FAULT_UART_NOISE;
+        self->state->uart_fault = UART_DMA_FAULT_NOISE;
     }
     else
     {
-        self->state->uart_fault = BYTE_STREAM_PORT_FAULT_UART_PARITY;
+        self->state->uart_fault = UART_DMA_FAULT_PARITY;
     }
 }
 
-static void uart2_dma_service_tx(const Uart2Dma *const self)
+/* 处理 TX DMA 错误和完成标志；完成后归还队列空间，仍有数据且无故障时继续发送。 */
+static void uart_dma_service_tx(const UartDma *const self)
 {
-    Uart2DmaState *const state = self->state;
+    UartDmaState *const state = self->state;
     const uint32_t dma_flags = self->config->dma->INTFR;
 
     if ((dma_flags & self->config->tx_dma_error_flag) != 0U)
@@ -385,17 +404,18 @@ static void uart2_dma_service_tx(const Uart2Dma *const self)
     if ((state->tx_dma_active == 0U) &&
         (state->tx_produced != state->tx_consumed) &&
         (state->rx_dma_fault == 0U) &&
-        (state->rx_overflow_fault == 0U) &&
-        (state->uart_fault == BYTE_STREAM_PORT_FAULT_NONE) &&
+        ((state->rx_overflow_fault & UART_DMA_RX_FORWARD_OVERFLOW) == 0U) &&
+        (state->uart_fault == UART_DMA_FAULT_NONE) &&
         (state->tx_dma_fault == 0U))
     {
-        uart2_dma_start_tx(self);
+        uart_dma_start_tx(self);
     }
 }
 
-static void uart2_dma_start_tx(const Uart2Dma *const self)
+/* 只发送当前读位置到环尾的一段，先保存长度和活动状态，再开放 DMA 与 USART 发送请求。 */
+static void uart_dma_start_tx(const UartDma *const self)
 {
-    Uart2DmaState *const state = self->state;
+    UartDmaState *const state = self->state;
     const uint16_t read_pos =
         (uint16_t)(state->tx_consumed & UART_DMA_TX_BUFFER_MASK);
     const uint32_t queued = state->tx_produced - state->tx_consumed;
@@ -419,7 +439,8 @@ static void uart2_dma_start_tx(const Uart2Dma *const self)
     self->config->usart->CTLR3 |= USART_CTLR3_DMAT;
 }
 
-static uint32_t uart2_dma_rx_produced(const Uart2Dma *const self)
+/* 短暂屏蔽 RX DMA 中断，结合回卷计数、剩余长度和待处理中断标志计算总接收量。 */
+static uint32_t uart_dma_rx_produced(const UartDma *const self)
 {
     const uint8_t irq_was_enabled =
         (NVIC_GetStatusIRQ(self->config->rx_irq) != 0U) ? 1U : 0U;
@@ -457,27 +478,28 @@ static uint32_t uart2_dma_rx_produced(const Uart2Dma *const self)
 void BOARD_UART_RX_DMA_IRQ_HANDLER(void)
     __attribute__((interrupt("WCH-Interrupt-fast")));
 
+/* RX DMA 中断只累计回卷或锁存传输错误；不消费数据，不调用 USB 或转发服务。 */
 void BOARD_UART_RX_DMA_IRQ_HANDLER(void)
 {
-    const uint32_t flags = uart2_dma.config->dma->INTFR;
+    const uint32_t flags = UartDma0.config->dma->INTFR;
 
-    if ((flags & uart2_dma.config->rx_dma_error_flag) != 0U)
+    if ((flags & UartDma0.config->rx_dma_error_flag) != 0U)
     {
-        uart2_dma.config->rx_dma->CFGR &= ~(uint32_t)DMA_CFGR1_EN;
-        uart2_dma.config->dma->INTFCR =
-            uart2_dma.config->rx_dma_global_flag;
-        uart2_dma.state->rx_dma_fault = 1U;
+        UartDma0.config->rx_dma->CFGR &= ~(uint32_t)DMA_CFGR1_EN;
+        UartDma0.config->dma->INTFCR =
+            UartDma0.config->rx_dma_global_flag;
+        UartDma0.state->rx_dma_fault = 1U;
         return;
     }
-    if ((flags & uart2_dma.config->rx_dma_complete_flag) != 0U)
+    if ((flags & UartDma0.config->rx_dma_complete_flag) != 0U)
     {
         __asm volatile ("" ::: "memory");
-        uart2_dma.state->rx_wrap_count++;
-        uart2_dma.config->dma->INTFCR =
-            uart2_dma.config->rx_dma_global_flag;
+        UartDma0.state->rx_wrap_count++;
+        UartDma0.config->dma->INTFCR =
+            UartDma0.config->rx_dma_global_flag;
         return;
     }
-    uart2_dma.config->dma->INTFCR = uart2_dma.config->rx_dma_global_flag;
+    UartDma0.config->dma->INTFCR = UartDma0.config->rx_dma_global_flag;
 }
 
 _Static_assert(UART_FORWARD_BAUD_RATE == 115200UL,
@@ -498,5 +520,5 @@ _Static_assert((UART_FORWARD_RX_BUFFER_SIZE & UART_DMA_RX_BUFFER_MASK) == 0U,
                "UART RX buffer size must be a power of two");
 _Static_assert((UART_FORWARD_TX_BUFFER_SIZE & UART_DMA_TX_BUFFER_MASK) == 0U,
                "UART TX buffer size must be a power of two");
-_Static_assert(sizeof(Uart2DmaState) <= 1056U,
+_Static_assert(sizeof(UartDmaState) <= 1056U,
                "UART DMA state exceeds its static RAM budget");
