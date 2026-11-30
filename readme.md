@@ -30,11 +30,13 @@ CDC 直接使用 `ft232Usbd` 的字节收发接口，不再经过通用端口或
 
 `SPI_UART_SCREEN` 在旧板型默认关闭，独立新预设 `SCREENSHOW20PINOUT` 默认开启屏幕和接收灯。GUI 保存的 `USER_SPI_UART_SCREEN`、`USER_RUN_LED_ENABLE` 优先于 CMake 缓存；旧配置缺少这些项时，仍可用 `-DSPI_UART_SCREEN=1` 请求开启。只有 UART 转发启用时，固件中的屏幕宏才为 1，否则强制为 0。SCK/MOSI 固定为 SPI1 重映射的 PB3/PB5；CS/DC/RST 默认按网表使用 PB4/PA14/PA13，可在板型头覆盖整组端口、时钟和引脚配置。默认控制脚占用 PA13/PA14，因此启用时会关闭 MCU 的 SWD/JTAG 调试复用。`BoardGpio_Init` 统一准备 GPIO，`ScreenBuffer_Init` 在 UART 接收启动之前复位屏幕并清屏。
 
-屏幕沿用 `tmp/dev` 中的 ST7735S 80×160 竖屏、RGB565、5×7 ASCII 字库和 8×8 字符单元（10 列×20 行）。黑字白底，支持 CR/LF/TAB、自动换行和满屏上滚；NUL 不显示，其他非 ASCII 字节显示 `?`，不解析中文或 ANSI 终端指令。原 80×8 的 `uint16_t line_buffer` 完整保留（1280 B），内部 `ring[DISPLAYER_RING_SIZE]` 为 128 B，留一个空槽后可排队 127 字节。
+屏幕使用原 ST7735S 80×160 模组，现以 160×80 横屏打印；保留 `tmp/dev` 的 RGB565、5×7 ASCII 字库和 8×8 字符单元（20 列×10 行）。黑字白底，支持 CR/LF/TAB 和自动换行；满屏后回到顶部逐行覆盖，进入哪一行就先清哪一行，不增加历史字符缓存。NUL 不显示，其他非 ASCII 字节显示 `?`，不解析中文或 ANSI 终端指令。原 80×8 的 `uint16_t line_buffer` 完整保留（1280 B），其大小独立于横屏逻辑宽度；清行拆成两个 80×8 窗口，清屏用 20 个窗口，边缘不足一块时按实际像素数发送。内部 `ring[DISPLAYER_RING_SIZE]` 仍为 128 B，留一个空槽后可排队 127 字节。
 
-主循环的数据路线是 `UART RX DMA → 独立屏幕读取位置 → 128 B 字符环 → 字形/滚动 → SPI1 TX DMA3`，与 USB 的读取位置共用原 512 B UART DMA 缓冲，不复制第二份大接收环。离线、USB 未配置或 CDC 未打开时，屏幕照常接收 FPGA 的固定 115200 8N1 日志；电脑打开 CDC 后两路分别读取，每个字节只显示一次。屏幕启用时用 DTR 判断电脑是否打开 CDC，未打开就丢弃 USB 那一路旧日志，USB 下发 UART 仍可使用；屏幕关闭时保留原转发行为。屏幕不会显示电脑发往 FPGA 的数据。
+主循环的数据路线是 `UART RX DMA → 独立屏幕读取位置 → 128 B 字符环 → 字形/分块绘图 → SPI1 TX DMA3`，与 USB 的读取位置共用原 512 B UART DMA 缓冲，不复制第二份大接收环。离线、USB 未配置或 CDC 未打开时，屏幕照常接收 FPGA 的固定 115200 8N1 日志；电脑打开 CDC 后两路分别读取，每个字节只显示一次。屏幕启用时用 DTR 判断电脑是否打开 CDC，未打开就丢弃 USB 那一路旧日志，USB 下发 UART 仍可使用；屏幕关闭时保留原转发行为。屏幕不会显示电脑发往 FPGA 的数据。
 
 SPI1 单线发送、模式 0、MSB first，当前 144 MHz PCLK2 除 16 为 9 MHz；DMA1 通道 3 只搬像素，主循环查询 DMA 完成且 SPI 线空闲后才释放 CS/复用图像缓冲，不增加中断。UART 收发仍使用原 DMA 通道。字库和固定配置明确放在 Flash。暂不提供接收溢出恢复；连续满速输入或长时间 JTAG 操作时仍可能触发原 UART 接收故障，屏幕自身 DMA 错误保留在 `st7735s.state->status`，屏幕接收故障可查 `UartDma_RxScreenGetFault(&UartDma0)`。
+
+横屏初始化设置 `MADCTL(0x36)=0xA0`（MY+MV，相对初版横屏旋转 180°），可见区偏移由竖屏的 `(26,1)` 交换为 `(1,26)`。`CASET/RASET` 按横屏逻辑坐标 `x=0..159、y=0..79` 设置窗口；硬复位恢复默认滚动起点，不再发送竖屏硬件滚动命令。控制器原生 GRAM 尺寸不会随旋转变化。寄存器定义见 [ST7735S 手册第 142 页](https://www.crystalfontz.com/controllers/uploaded/ST7735S_V1.3_20120620.pdf#page=142)。
 
 在 GUI 选择 `SCREENSHOW20PINOUT` 并保存后，可单独建立屏幕构建目录，构建后会照常自动输出 eanaly 符号表：
 

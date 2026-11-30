@@ -3,7 +3,6 @@
 
 #define DISPLAYER_RING_MASK (DISPLAYER_RING_SIZE - 1U)
 
-static uint16_t displayer_physical_y(const Displayer *self);
 static void displayer_clear_line(Displayer *self);
 static void displayer_render_char(Displayer *self, uint8_t c);
 static void displayer_new_line(Displayer *self);
@@ -18,7 +17,6 @@ void Displayer_Init(Displayer *const self)
 {
     self->cursor_x = 0U;
     self->cursor_y = 0U;
-    self->physical_top_y = 0U;
     self->read_index = 0U;
     self->write_index = 0U;
     ST7735S_FillColor(self->lcd, self->background);
@@ -55,35 +53,18 @@ void Displayer_Poll(Displayer *const self)
     displayer_process_char(self, c);
 }
 
-/* 屏幕滚动后，逻辑行映射到循环 GRAM；8 像素对齐使单行窗口始终不跨环尾。 */
-static uint16_t displayer_physical_y(const Displayer *const self)
-{
-    const uint16_t y = self->physical_top_y + self->cursor_y;
-    return (y >= DISPLAYER_HEIGHT_PIXELS) ? y - DISPLAYER_HEIGHT_PIXELS : y;
-}
-
-/* 写背景前等前一笔 DMA 归还缓冲，解决旧驱动先覆盖像素、后等待发送的竞争。 */
+/* 横屏字符行宽 160 像素，由面板层拆为两个 80×8 窗口，仍只用原 1280 字节缓冲。 */
 static void displayer_clear_line(Displayer *const self)
 {
-    const uint16_t y = displayer_physical_y(self);
-    if (ST7735S_WaitIdle(self->lcd) == 0U)
-    {
-        return;
-    }
-    for (uint16_t i = 0U; i < DISPLAYER_LINE_PIXELS; i++)
-    {
-        line_buffer[i] = self->background;
-    }
-    ST7735S_SetPos(self->lcd, 0U, y, DISPLAYER_WIDTH_PIXELS - 1U,
-                    y + DISPLAYER_FONT_HEIGHT - 1U);
-    ST7735S_SendPixels(self->lcd, line_buffer, DISPLAYER_LINE_PIXELS);
+    ST7735S_FillRect(self->lcd, 0U, self->cursor_y, DISPLAYER_WIDTH_PIXELS - 1U,
+                     self->cursor_y + DISPLAYER_FONT_HEIGHT - 1U, self->background);
 }
 
 /* 原 5×7 字形仍画在 8×8 单元中；像素直接写原行缓冲，不另加字形缓存。 */
 static void displayer_render_char(Displayer *const self, uint8_t c)
 {
     const uint8_t *const glyph = AsciiFont_GetGlyph(c);
-    const uint16_t y = displayer_physical_y(self);
+    const uint16_t y = self->cursor_y;
     uint16_t out = 0U;
 
     if (ST7735S_WaitIdle(self->lcd) == 0U)
@@ -106,22 +87,16 @@ static void displayer_render_char(Displayer *const self, uint8_t c)
     ST7735S_SendPixels(self->lcd, line_buffer, DISPLAYER_CHAR_PIXELS);
 }
 
-/* 普通换行只移动光标；到屏底时滚动 GRAM，再清除刚露出的底行。 */
+/* 满屏后从顶部逐行覆盖，进入哪一行就先清哪一行，不分配额外历史字符缓存。
+ * ST7735S 的竖向硬件滚动不能直接用作横屏向上滚动，因此这里不再调用 0x37。
+ */
 static void displayer_new_line(Displayer *const self)
 {
     self->cursor_x = 0U;
-    if ((self->cursor_y + DISPLAYER_FONT_HEIGHT) < DISPLAYER_HEIGHT_PIXELS)
+    self->cursor_y += DISPLAYER_FONT_HEIGHT;
+    if (self->cursor_y >= DISPLAYER_HEIGHT_PIXELS)
     {
-        self->cursor_y += DISPLAYER_FONT_HEIGHT;
-    }
-    else
-    {
-        const uint16_t exposed = ST7735S_Scroll8(self->lcd);
-        self->physical_top_y = exposed + DISPLAYER_FONT_HEIGHT;
-        if (self->physical_top_y >= DISPLAYER_HEIGHT_PIXELS)
-        {
-            self->physical_top_y -= DISPLAYER_HEIGHT_PIXELS;
-        }
+        self->cursor_y = 0U;
     }
     displayer_clear_line(self);
 }
@@ -170,3 +145,6 @@ _Static_assert(DISPLAYER_RING_SIZE == 128U, "screen byte queue must stay at 128 
 _Static_assert((DISPLAYER_RING_SIZE & DISPLAYER_RING_MASK) == 0U,
                "screen byte queue must be a power of two");
 _Static_assert(sizeof(line_buffer) == 1280U, "keep the original complete image buffer");
+_Static_assert((DISPLAYER_WIDTH_PIXELS % DISPLAYER_FONT_WIDTH) == 0U &&
+               (DISPLAYER_HEIGHT_PIXELS % DISPLAYER_FONT_HEIGHT) == 0U,
+               "screen dimensions must contain complete character cells");

@@ -4,9 +4,12 @@
 #include <stdint.h>
 #include "ch32v20x.h"
 
-#define ST7735S_WIDTH       (80U)
-#define ST7735S_HEIGHT      (160U)
-#define ST7735S_LINE_PIXELS (ST7735S_WIDTH * 8U)
+#define ST7735S_WIDTH       (160U)
+#define ST7735S_HEIGHT      (80U)
+/* 缓冲尺寸独立于横屏宽度；仍用原 80×8 像素块，不能随逻辑宽度扩大。 */
+#define ST7735S_TILE_WIDTH  (80U)
+#define ST7735S_TILE_HEIGHT (8U)
+#define ST7735S_LINE_PIXELS (ST7735S_TILE_WIDTH * ST7735S_TILE_HEIGHT)
 
 typedef enum
 {
@@ -15,10 +18,9 @@ typedef enum
     ST7735S_DMA_FAULT
 } ST7735S_Status;
 
-/* 硬件层只修改传输状态，面板层只修改滚动偏移；全部在主循环中执行。 */
+/* 传输状态只由硬件层修改；横屏使用逐行覆盖，不保存竖屏滚动偏移。 */
 typedef struct
 {
-    uint16_t scroll_offset;
     uint8_t status;
 } ST7735S_State;
 
@@ -41,7 +43,7 @@ extern const ST7735S st7735s;
 /* 保留旧驱动完整的 80×8 RGB565 图像缓冲；写入前必须等屏幕 DMA 空闲。 */
 extern uint16_t line_buffer[ST7735S_LINE_PIXELS];
 
-/* GPIO 就绪后启动 SPI1/DMA3、复位面板并设置原屏的方向、像素格式和滚动区。 */
+/* GPIO 就绪后启动 SPI1/DMA3、复位面板并设置 160×80 横屏方向和 RGB565。 */
 void ST7735S_Init(const ST7735S *self);
 /* 查询并回收 DMA；DMA 完成且 SPI 最后一位移出后才释放 CS 和图像缓冲。 */
 ST7735S_Status ST7735S_GetStatus(const ST7735S *self);
@@ -52,9 +54,12 @@ void ST7735S_SetPos(const ST7735S *self, uint16_t x0, uint16_t y0,
                     uint16_t x1, uint16_t y1);
 /* 将 RGB565 像素交给 DMA；在 GetStatus 返回空闲前不得改写源图像缓冲。 */
 void ST7735S_SendPixels(const ST7735S *self, const uint16_t *pixels, uint16_t count);
-/* 按旧驱动的 MY 扫描方向向上滚动 8 像素，返回底部新露出行的物理 Y。 */
-uint16_t ST7735S_Scroll8(const ST7735S *self);
-/* 复位滚动位置并用完整行缓冲清屏；只在启动或明确请求清屏时阻塞执行。 */
+/* 按不超过 80×8 的窗口分块填色，坐标含两端，内部调用者保证矩形在屏内。
+ * 返回时最后一块可能仍由 DMA 发送，复用图像缓冲前仍须等待空闲。
+ */
+void ST7735S_FillRect(const ST7735S *self, uint16_t x0, uint16_t y0,
+                      uint16_t x1, uint16_t y1, uint16_t color);
+/* 用同一块缓冲和多个窗口清屏；启动阶段等待最后一块发送完后才返回。 */
 void ST7735S_FillColor(const ST7735S *self, uint16_t color);
 
 /* 面板层使用的普通硬件函数：命令/参数按 8 位发送，像素 DMA 单独用 16 位。 */
