@@ -6,9 +6,10 @@
 
 ## 状态和数据归属
 
-- `ftdiJtagService`：唯一的批次相位 IDLE/COLLECTING/READY/FAULT/SEQUENCE_FAULT；负责 USB 邮箱与内核交接，不拥有页数据副本。
+- `ft232JtagStream`：USB 层唯一的收集相位 IDLE/COLLECTING/READY；负责 USB 邮箱入队、页头和批次边界、最后一包释放、TX 分包及消费。不调用 JTAG 解析器，不拥有页数据副本。
+- `ftdiJtagService`：处理 reset/purge 和解析故障；USB 交付完整批次后调用内核，解析成功后归还批次。全批次临界区覆盖范围保持不变。
 - `jtagManager` / `jtagGowinFlash`：跨批次 MPSSE 相位、长时钟标志、IR pending、控制用 TAP、DR32 用途及唯一 4 字节暂存、本地等待完成类型、09后的准备标志及71的字序号。末拍和三拍进入序列各保存1字节，以原阶段字段区分待提交；JtagState仍为28字节。`dr32_instruction` 替代原 `program_active`，取 71/75/0；擦除地址输出后清零。控制 TAP 仅由 Gowin 内核修改，诊断 TAP 仅作观察，不参与 GPIO 决策。
-- `jtagRingBuffer`：唯一 RX 4096 B、TX 1024 B 数组及索引；RX 批次执行完清索引，从 0 开始下一批，TX 保持环形。没有动态内存。
+- `jtagRingBuffer`：唯一 RX 4096 B、TX 1024 B 数组及索引；通过普通函数访问，不再使用 ops 表。RX 批次执行完清索引，从 0 开始下一批，TX 保持环形。没有动态内存。
 - `ft232Usbd`：64 B OUT 邮箱、64 B IN 拼包区、USB PMA 和端点状态，以及最后一次真实 IN 提交的计时。真实回包由环形队列借用一至两段直接复制进现有拼包区，不再增加 62 B 中间缓存。
 - `boardtype/BoardGpio`：CH32 GPIO 执行；硬件映射只读取 `BoardConfig.h` 选择的板型头。22PINOUT 为 TCK=PA6、TMS=PA7、TDI=PA5、TDO=PA4。
 
@@ -58,6 +59,8 @@ CH32 USB 中断只发布事件，主循环才复位解析器。因此 reset/conf
 - USB FIFO 与 CH32 PMA、CPU/总线频率、编译选项及函数分层不同。分支、边沿顺序和延时循环按参考移植，擦除拍数有上述四倍差异；不能据此声称实际 TCK 频率或纳秒间隔相同。
 
 ## 验证状态
+
+2026-11-30，`simplify` 分支将环形缓冲 ops 改为普通函数，并将 USB 收包、批次收集和回包移至 `ft232JtagStream`。解析器仅机械替换 6 处队列调用，Gowin 和 GPIO 实现未修改。使用模拟 USB/GPIO 的主机对照检查，修改前后在 12 组场景（含 20000 步随机收发）中的解析状态、队列内容和输出记录一致；两版分别通过 5 种容量、500000 次队列操作检查。本次没有构建固件或新增实机验证。
 
 2026-09-21，DR_TRANSACTION 固件 `CH32_FTDI_260921125322` 在 22PINOUT 接线、UART 和 ACM 调试关闭的配置下，通过单页 64 字实际读回、openFPGALoader 完整 Flash 烧录（CRC Success）及独立重新加载检查。用户确认完全断电重上电后 LED 仍闪烁，见[成功记录](../legacyDocs/gw1n9-flash-success-20260921.md)。
 

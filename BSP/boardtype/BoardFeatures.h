@@ -13,12 +13,26 @@
 #ifndef RUN_LED_ENABLED
 #define RUN_LED_ENABLED (0U)
 #endif
+#ifndef SPI_UART_SCREEN
+#define SPI_UART_SCREEN (0U)
+#endif
+#ifndef BOARD_UART_RX_LED_HOOK
+#define BOARD_UART_RX_LED_HOOK (0U)
+#endif
+/* 脱离 CMake 单独编译时同样保证：UART 关闭，屏幕开关一律视为 0。 */
+#if UART_FORWARD_ENABLED == 0U
+#undef SPI_UART_SCREEN
+#define SPI_UART_SCREEN (0U)
+#endif
 
 #if (UART_FORWARD_ENABLED != 0U) && (UART_FORWARD_ENABLED != 1U)
 #error "UART_FORWARD_ENABLED must be 0 or 1"
 #endif
 #if (RUN_LED_ENABLED != 0U) && (RUN_LED_ENABLED != 1U)
 #error "RUN_LED_ENABLED must be 0 or 1"
+#endif
+#if (SPI_UART_SCREEN != 0U) && (SPI_UART_SCREEN != 1U)
+#error "SPI_UART_SCREEN must be 0 or 1"
 #endif
 #if UART_FORWARD_ENABLED && !BOARD_HAS_UART
 #error "Selected board has no UART pins"

@@ -8,7 +8,7 @@
 
 ```text
 PinSelectGUI → userconfig.cmake → CMake 校验并打印
-  ├─ 20PINOUT / 22PINOUT → 现有板型头
+  ├─ 20PINOUT / 22PINOUT / SCREENSHOW20PINOUT → 独立板型头
   └─ CUSTOM → 构建目录/generated/userBoardConfig.h
                      ↓
              boardtype/BoardConfig.h
@@ -69,13 +69,15 @@ cmake --build build-user --target CH32_FT232 -j4
 
 CMake 输出最终选择；配置文件加入重新配置依赖，GUI 保存后直接构建也会重新读取。只有 CUSTOM 模式生成硬件头，文件位于构建目录，不覆盖源文件；切回预设后删除旧的自定义头，改用现有板型头。`USER_USB_SERIAL_TIMESTAMP` 由 GUI 独立保存：`ON` 使用编译时的 UTC 时间，`OFF` 使用固定串号 `CH32_FTDI_000000000000`，旧配置缺少此项时默认 `ON`。串号由 CMake 独立生成，编译不需要启动 GUI 或调用 Python。
 
-`RUN_LED_ENABLE`、`JTAG_ACM_TRACE` 是功能选项，在新目录默认 OFF。前者仅能用于有运行灯的 20PINOUT，后者启用时独占 CDC 并关闭实际 UART 转发。GUI 不配置这些开关，CMake 会打印它们的最终值；已有构建目录保留其缓存设置。UART 转发和 ACM 调试均关闭时，不枚举 CDC 接口。
+`SPI_UART_SCREEN`、`RUN_LED_ENABLE` 可在 GUI 配置，保存为 `USER_SPI_UART_SCREEN` 和 `USER_RUN_LED_ENABLE`（ON/OFF）；文件中的明确值优先于 CMake 缓存和命令行同名选项。旧文件缺少两项时兼容原命令行开关，新目录按板型默认值初始化。屏幕依赖 UART，UART 关闭时屏幕强制为 0。`JTAG_ACM_TRACE` 仍由 CMake 单独控制，启用时独占 CDC 并关闭实际 UART 和屏幕；UART 转发和 ACM 调试均关闭时不枚举 CDC 接口。
+
+`SCREENSHOW20PINOUT` 与两个旧预设平级，定义在 `screenshow20pinout.h`。接线依据网表：JTAG TCK/TMS/TDI/TDO=PA6/PA5/PA4/PA2，UART TX/RX=PB6/PB7，屏幕 SCK/MOSI=PB3/PB5、CS/DC/RST=PB4/PA14/PA13。默认开启屏幕和 LED；LED3 阳极接 PA15、阴极经 R5 接地，使用高有效输出。接收钩子记录 SysTick，UART 新数据使它续亮 0.5 秒，主循环调用零长度钩子检查熄灯，不阻塞收发。旧 20PINOUT 的低有效心跳灯保持原配置。
 
 `BOARD_HAS_*` 仅声明硬件资源，`*_ENABLED` 决定本次是否使用。运行灯在 CMake 和未传入开关的独立编译中都默认关闭，不再因板上有灯而自动启用。固件头文件不依赖 `PinSelectGUI` 目录。
 
 ## 约束与扩展
 
-板型选择宏 `BOARD_20PINOUT`、`BOARD_22PINOUT`、`BOARD_USER` 必须恰好有一个为 1。缺板型、缺必需引脚或启用不存在的资源时直接报错。
+板型选择宏 `BOARD_20PINOUT`、`BOARD_22PINOUT`、`BOARD_SCREENSHOW20PINOUT`、`BOARD_USER` 必须恰好有一个为 1。缺板型、缺必需引脚或启用不存在的资源时直接报错。
 
 TCK/TMS/TDI 共用 `BOARD_JTAG_OUTPUT_PORT`，保证连续 DR32 输出的同端口约束。板型声明有 UART/LED 时，必须给全对应的引脚、外设、时钟、重映射及 DMA/IRQ 信息。UART 禁用的自定义配置不编译 UART 驱动。
 

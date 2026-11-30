@@ -11,17 +11,23 @@
 #ifndef BOARD_USER
 #define BOARD_USER (0U)
 #endif
+#ifndef BOARD_SCREENSHOW20PINOUT
+#define BOARD_SCREENSHOW20PINOUT (0U)
+#endif
 #if ((BOARD_20PINOUT != 0U) && (BOARD_20PINOUT != 1U)) || \
     ((BOARD_22PINOUT != 0U) && (BOARD_22PINOUT != 1U)) || \
-    ((BOARD_USER != 0U) && (BOARD_USER != 1U))
+    ((BOARD_USER != 0U) && (BOARD_USER != 1U)) || \
+    ((BOARD_SCREENSHOW20PINOUT != 0U) && (BOARD_SCREENSHOW20PINOUT != 1U))
 #error "Board selectors must be 0 or 1"
 #endif
-#if (BOARD_20PINOUT + BOARD_22PINOUT + BOARD_USER) != 1U
-#error "Select exactly one board: BOARD_20PINOUT, BOARD_22PINOUT or BOARD_USER"
+#if (BOARD_20PINOUT + BOARD_22PINOUT + BOARD_SCREENSHOW20PINOUT + BOARD_USER) != 1U
+#error "Select exactly one board: BOARD_20PINOUT, BOARD_22PINOUT, BOARD_SCREENSHOW20PINOUT or BOARD_USER"
 #elif BOARD_20PINOUT
 #include "20pinout.h"
 #elif BOARD_22PINOUT
 #include "22pinout.h"
+#elif BOARD_SCREENSHOW20PINOUT
+#include "screenshow20pinout.h"
 #else
 #include "UserBoard.h"
 #endif

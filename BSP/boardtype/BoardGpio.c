@@ -3,6 +3,9 @@
 #include "jtagIo.h"
 
 #include "ch32v20x.h"
+#if SPI_UART_SCREEN
+#include "SPI/ScreenBuffer.h"
+#endif
 #include "jtagTrace.h"
 #if JTAG_ACM_TRACE_ENABLED
 #include "SystemTimebase.h"
@@ -59,6 +62,21 @@ static const BoardGpioPin uart_gpio_tx BOARD_GPIO_FLASH =
 static const BoardGpioPin uart_gpio_rx BOARD_GPIO_FLASH =
     BOARD_GPIO_PIN(BOARD_UART_GPIO_PORT, BOARD_UART_GPIO_PORT_CLOCK, BOARD_UART_RX_PIN);
 #endif
+#if SPI_UART_SCREEN
+static const BoardGpioPin screen_gpio_sck BOARD_GPIO_FLASH =
+    BOARD_GPIO_PIN(SPI_UART_SCREEN_SCK_PORT, SPI_UART_SCREEN_SCK_PORT_CLOCK, SPI_UART_SCREEN_SCK_PIN);
+static const BoardGpioPin screen_gpio_mosi BOARD_GPIO_FLASH =
+    BOARD_GPIO_PIN(SPI_UART_SCREEN_MOSI_PORT, SPI_UART_SCREEN_MOSI_PORT_CLOCK, SPI_UART_SCREEN_MOSI_PIN);
+static const BoardGpioPin screen_gpio_cs BOARD_GPIO_FLASH =
+    BOARD_GPIO_PIN(SPI_UART_SCREEN_CS_PORT, SPI_UART_SCREEN_CS_PORT_CLOCK, SPI_UART_SCREEN_CS_PIN);
+static const BoardGpioPin screen_gpio_dc BOARD_GPIO_FLASH =
+    BOARD_GPIO_PIN(SPI_UART_SCREEN_DC_PORT, SPI_UART_SCREEN_DC_PORT_CLOCK, SPI_UART_SCREEN_DC_PIN);
+static const BoardGpioPin screen_gpio_rst BOARD_GPIO_FLASH =
+    BOARD_GPIO_PIN(SPI_UART_SCREEN_RST_PORT, SPI_UART_SCREEN_RST_PORT_CLOCK, SPI_UART_SCREEN_RST_PIN);
+
+_Static_assert((SPI_UART_SCREEN_CS_PIN < 16U) && (SPI_UART_SCREEN_DC_PIN < 16U) &&
+                   (SPI_UART_SCREEN_RST_PIN < 16U), "Screen GPIO numbers must be 0..15");
+#endif
 static const BoardGpioPin usbd_gpio_dm BOARD_GPIO_FLASH =
     BOARD_GPIO_PIN(BOARD_USB_PORT, BOARD_USB_PORT_CLOCK, BOARD_USB_DM_PIN);
 static const BoardGpioPin usbd_gpio_dp BOARD_GPIO_FLASH =
@@ -83,11 +101,27 @@ typedef struct
 } UartGpioRoute;
 #endif
 
+#if SPI_UART_SCREEN
+typedef struct
+{
+    const BoardGpioPin *const sck;
+    const BoardGpioPin *const mosi;
+    const BoardGpioPin *const cs;
+    const BoardGpioPin *const dc;
+    const BoardGpioPin *const rst;
+} ScreenGpioPins;
+
+static void board_gpio_screen_init(const ScreenGpioPins *self);
+#endif
+
 struct BoardGpio
 {
     const JtagGpioPins *const jtag;
 #if UART_FORWARD_ENABLED != 0U
     const UartGpioRoute *const uart;
+#endif
+#if SPI_UART_SCREEN
+    const ScreenGpioPins *const screen;
 #endif
     const BoardGpioPin *const usbd_dm;
     const BoardGpioPin *const usbd_dp;
@@ -136,6 +170,16 @@ static const UartGpioRoute uart_gpio_route BOARD_GPIO_FLASH = {
 };
 #endif
 
+#if SPI_UART_SCREEN
+static const ScreenGpioPins screen_gpio_pins BOARD_GPIO_FLASH = {
+    .sck = &screen_gpio_sck,
+    .mosi = &screen_gpio_mosi,
+    .cs = &screen_gpio_cs,
+    .dc = &screen_gpio_dc,
+    .rst = &screen_gpio_rst
+};
+#endif
+
 static const JtagIoOps jtag_gpio_ops JTAG_GPIO_FLASH = {
     .shift_lsb = jtag_gpio_shift_lsb,
     .shift_msb = jtag_gpio_shift_msb,
@@ -150,6 +194,9 @@ const BoardGpio BoardGpio0 BOARD_GPIO_FLASH = {
     .jtag = &jtag_gpio_pins,
 #if UART_FORWARD_ENABLED != 0U
     .uart = &uart_gpio_route,
+#endif
+#if SPI_UART_SCREEN
+    .screen = &screen_gpio_pins,
 #endif
     .usbd_dm = &usbd_gpio_dm,
     .usbd_dp = &usbd_gpio_dp
@@ -192,6 +239,9 @@ void BoardGpio_Init(const BoardGpio *const self)
     board_gpio_pin_mode(uart->rx, BOARD_GPIO_MODE_INPUT_PULL);
     board_gpio_pin_mode(uart->tx, BOARD_GPIO_MODE_AF_PP_50MHZ);
 #endif
+#if SPI_UART_SCREEN
+    board_gpio_screen_init(self->screen);
+#endif
 
     /* 先写低输出锁存，再逐脚切推挽输出，避免配置瞬间
      * 在 TCK/TMS 上产生伪上升沿。TDO 保持浮空，空闲高电平由板上拉高保证。
@@ -204,6 +254,36 @@ void BoardGpio_Init(const BoardGpio *const self)
     board_gpio_pin_mode(pins->tdi, BOARD_GPIO_MODE_OUTPUT_PP_50MHZ);
     board_gpio_pin_mode(pins->tdo, BOARD_GPIO_MODE_INPUT_FLOATING);
 }
+
+#if SPI_UART_SCREEN
+/* 仅准备屏幕 GPIO：先锁存安全电平，再释放调试复用并将 SPI1 映射到 PB3/PB5。
+ * CS/RST 空闲为高、DC 为低；SCK/MOSI 锁存低后切复用推挽，SPI 单元仍未开启。
+ */
+static void board_gpio_screen_init(const ScreenGpioPins *const self)
+{
+    board_gpio_pin_clock_enable(self->sck);
+    board_gpio_pin_clock_enable(self->mosi);
+    board_gpio_pin_clock_enable(self->cs);
+    board_gpio_pin_clock_enable(self->dc);
+    board_gpio_pin_clock_enable(self->rst);
+
+    board_gpio_pin_set(self->cs);
+    board_gpio_pin_set(self->rst);
+    board_gpio_pin_reset(self->dc);
+    board_gpio_pin_reset(self->sck);
+    board_gpio_pin_reset(self->mosi);
+
+    /* 只修改 SPI1 和 SWJ 字段，保留前面已经设置好的 USART 等复用。 */
+    AFIO->PCFR1 = (AFIO->PCFR1 & ~(AFIO_PCFR1_SPI1_REMAP | AFIO_PCFR1_SWJ_CFG)) |
+                  AFIO_PCFR1_SPI1_REMAP | SPI_UART_SCREEN_SWJ_REMAP_VALUE;
+
+    board_gpio_pin_mode(self->cs, BOARD_GPIO_MODE_OUTPUT_PP_50MHZ);
+    board_gpio_pin_mode(self->dc, BOARD_GPIO_MODE_OUTPUT_PP_50MHZ);
+    board_gpio_pin_mode(self->rst, BOARD_GPIO_MODE_OUTPUT_PP_50MHZ);
+    board_gpio_pin_mode(self->sck, BOARD_GPIO_MODE_AF_PP_50MHZ);
+    board_gpio_pin_mode(self->mosi, BOARD_GPIO_MODE_AF_PP_50MHZ);
+}
+#endif
 
 void BoardGpio_UsbdPinsRelease(const BoardGpio *const self)
 {
