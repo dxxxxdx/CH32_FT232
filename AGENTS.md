@@ -5,7 +5,7 @@ This is an embedded C project for USB FT232downloader simulation.
 
 this time we use CH32V203G6U6
 
-
+本规范仅供参考（这个规范还是做不出来我认为十分满意的项目，不过他能跑）
 
 ## Coding Rules
 1，内部对象拓扑均由编译期静态初始化保证，禁止对确定有效的 self、ops 和内部成员做防御性判空，宁可让违反内部契约的问题直接 HardFault。
