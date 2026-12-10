@@ -9,12 +9,12 @@
 #define USB_REQUEST_DIRECTION_IN       (0x80U)
 #define USB_VENDOR_HOST_TO_DEVICE      (0x40U)
 #define USB_VENDOR_DEVICE_TO_HOST      (0xC0U)
+#define USB_VENDOR_INTERFACE_OUT       (0x41U)
+#define USB_VENDOR_INTERFACE_IN        (0xC1U)
 #if USB_CDC_ENABLED != 0U
 #define USB_CLASS_INTERFACE_OUT        (0x21U)
 #define USB_CLASS_INTERFACE_IN         (0xA1U)
 #endif
-#define USB_LANGUAGE_ID_EN_US_LOW      (0x09U)
-#define USB_LANGUAGE_ID_EN_US_HIGH     (0x04U)
 #define FTDI_DEFAULT_LATENCY_TIMER      (16U)
 #define FT232_USBD_JTAG_CHANNEL         (0U)
 #define FT232_USBD_AUX_CHANNEL          (1U)
@@ -131,20 +131,20 @@ static const ONE_DESCRIPTOR ft232_ms_os_20_descriptor FT232_USBD_FLASH = {
     FTDI_USB_MS_OS_20_DESC_SIZE
 };
 
-/* Gowin/FTDI 工具会在重新打开通道时探测 EEPROM。字符串镜像与 USB
- * 描述符保持一致，避免 D2XX 扫描和二次打开得到两个不同的产品名。
+/* 只读 EEPROM 逐 word 对齐 BL702，包括 Open-EC/USB Debugger 字符串。
+ * 参考固件的 EEPROM 名称与 USB 的 SIPEED/JTAG Debugger 本来就不同。
  * word 7/8 的低字节是字符串偏移加 0x80，高字节是 USB 字符串描述符长度。
- * 末 word 0xD457 按 FTDI 0xAAAA 初值、逐 word 异或后左循环一位计算。
+ * 末 word 0x1027 按 FTDI 0xAAAA 初值、逐 word 异或后左循环一位计算。
  */
 static const uint16_t ft232_eeprom_words[] FT232_USBD_FLASH = {
-    0x0800U, 0x0403U, 0x6010U, 0x0500U, 0x3280U, 0x0000U, 0x0200U, 0x0A96U,
-    0x1CA0U, 0x0000U, 0x0046U, 0x030AU, 0x0043U, 0x0048U, 0x0033U, 0x0032U,
-    0x031CU, 0x0044U, 0x0075U, 0x0061U, 0x006CU, 0x0020U, 0x0052U, 0x0053U,
-    0x0032U, 0x0033U, 0x0032U, 0x002DU, 0x0048U, 0x0053U, 0x0000U, 0x0000U,
+    0x0800U, 0x0403U, 0x6010U, 0x0500U, 0x3280U, 0x0000U, 0x0200U, 0x1096U,
+    0x1AA6U, 0x0000U, 0x0046U, 0x0310U, 0x004FU, 0x0070U, 0x0065U, 0x006EU,
+    0x002DU, 0x0045U, 0x0043U, 0x031AU, 0x0055U, 0x0053U, 0x0042U, 0x0020U,
+    0x0044U, 0x0065U, 0x0062U, 0x0075U, 0x0067U, 0x0067U, 0x0065U, 0x0072U,
     0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U,
     0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U,
     0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U,
-    0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0xD457U
+    0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x1027U
 };
 
 DEVICE Device_Table = {
@@ -518,11 +518,18 @@ static void ft232_usbd_reset(void)
     Ft232UsbdState *const state = Ft232Usbd0.state;
 
     pInformation->Current_Configuration = 0U;
-    pInformation->Current_Feature = FtdiUsbConfigurationDescriptor[7];
+    /* 描述符声明可唤醒不代表主机已启用；USB reset 后实际使能位必须清零。 */
+    pInformation->Current_Feature =
+        (uint8_t)(FtdiUsbConfigurationDescriptor[7] & (uint8_t)~0x20U);
     pInformation->Current_Interface = FTDI_USB_JTAG_INTERFACE_NUMBER;
     pInformation->Current_AlternateSetting = 0U;
 
     state->configured = 0U;
+    for (uint8_t channel = 0U; channel < FTDI_USB_INTERFACE_COUNT; channel++)
+    {
+        state->channel[channel].latency_timer = FTDI_DEFAULT_LATENCY_TIMER;
+        state->channel[channel].bit_mode = FTDI_SIO_BITMODE_RESET;
+    }
     ft232_usbd_cancel_data(state);
 #if USB_CDC_ENABLED != 0U
     ft232_usbd_cancel_cdc(&state->cdc);
@@ -625,10 +632,9 @@ static RESULT ft232_usbd_data_setup(uint8_t request)
     {
         copy_routine = ft232_usbd_get_bos_descriptor;
     }
-    else if ((pInformation->USBbmRequestType == USB_VENDOR_DEVICE_TO_HOST) &&
+    else if (((pInformation->USBbmRequestType == USB_VENDOR_DEVICE_TO_HOST) ||
+              (pInformation->USBbmRequestType == USB_VENDOR_INTERFACE_IN)) &&
              (request == FTDI_USB_MS_OS_20_VENDOR_CODE) &&
-             (pInformation->USBwValue0 == 0U) &&
-             (pInformation->USBwValue1 == 0U) &&
              (pInformation->USBwIndex0 ==
               (uint8_t)FTDI_USB_MS_OS_20_REQUEST_INDEX) &&
              (pInformation->USBwIndex1 == 0U))
@@ -642,7 +648,8 @@ static RESULT ft232_usbd_data_setup(uint8_t request)
         return ft232_usbd_cdc_data_setup(request);
     }
 #endif
-    else if (pInformation->USBbmRequestType == USB_VENDOR_DEVICE_TO_HOST)
+    else if ((pInformation->USBbmRequestType == USB_VENDOR_DEVICE_TO_HOST) ||
+             (pInformation->USBbmRequestType == USB_VENDOR_INTERFACE_IN))
     {
         return ft232_usbd_ftdi_data_setup(request);
     }
@@ -666,7 +673,8 @@ static RESULT ft232_usbd_no_data_setup(uint8_t request)
     }
 #endif
 
-    if ((pInformation->USBbmRequestType != USB_VENDOR_HOST_TO_DEVICE) ||
+    if (((pInformation->USBbmRequestType != USB_VENDOR_HOST_TO_DEVICE) &&
+         (pInformation->USBbmRequestType != USB_VENDOR_INTERFACE_OUT)) ||
         (pInformation->USBwLength != 0U))
     {
         return USB_UNSUPPORT;
@@ -1008,13 +1016,13 @@ static uint8_t *ft232_usbd_get_string_descriptor(uint16_t length)
     const uint8_t descriptor_count =
         (uint8_t)(sizeof(ft232_string_descriptors) / sizeof(ft232_string_descriptors[0]));
 
+    /* 与 BL702 一样，固定字符串按索引返回，不因主机传语言 ID=0 而 STALL。
+     * 索引仍校验，不能把未知字符串请求变成越界数组读取。
+     */
     if ((pInformation->USBbmRequestType != USB_REQUEST_DIRECTION_IN) ||
         (index >= descriptor_count) ||
         ((index == 0U) && ((pInformation->USBwIndex0 != 0U) ||
-                           (pInformation->USBwIndex1 != 0U))) ||
-        ((index != 0U) &&
-         ((pInformation->USBwIndex0 != USB_LANGUAGE_ID_EN_US_LOW) ||
-          (pInformation->USBwIndex1 != USB_LANGUAGE_ID_EN_US_HIGH))))
+                           (pInformation->USBwIndex1 != 0U))))
     {
         pInformation->Ctrl_Info.Usb_wLength = 0U;
         return NULL;

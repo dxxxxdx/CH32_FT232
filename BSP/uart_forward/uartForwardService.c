@@ -53,7 +53,7 @@ UartForwardServiceResult UartForwardService0_LastResult(void)
 }
 
 /* 先回收 DMA，再优先搬走持续产生的 UART RX，最后处理 USB 下发并启动 TX。
- * USB 未就绪时丢弃转发端旧输入；屏幕启用时，未打开 CDC 也不保留 USB 待发日志。
+ * USB 未就绪时丢弃转发端旧输入；就绪后直接转发，不要求串口工具置位 DTR。
  * 屏幕使用独立读取位置，转发端消费和忙等待都不会影响屏幕。
  */
 static UartForwardServiceResult uart_forward_poll(const UartForward *const self)
@@ -75,20 +75,10 @@ static UartForwardServiceResult uart_forward_poll(const UartForward *const self)
                    : UART_FORWARD_SERVICE_WAIT_CONFIGURATION;
     }
 
-#if SPI_UART_SCREEN
-    /* DTR 未打开时仍接收 USB 下发，只是不积压发往电脑的旧日志。
-     * 屏幕始终由另一读取位置消费，不受此处丢弃或 USB 忙等待影响。
+    /* 两路各自消费 UART DMA 环；屏幕显示不改变电脑那一路的读取位置。
+     * 部分串口工具不置位 DTR，不能据此把电脑需要的数据当旧日志丢弃。
      */
-    if (Ft232Usbd_CdcIsOpen(self->usb) == 0U)
-    {
-        uart_to_usb = (uart_forward_discard_uart_rx(self) != 0U)
-                          ? UART_FORWARD_PUMP_PROGRESS : UART_FORWARD_PUMP_IDLE;
-    }
-    else
-#endif
-    {
-        uart_to_usb = uart_forward_uart_to_usb(self);
-    }
+    uart_to_usb = uart_forward_uart_to_usb(self);
     usb_to_uart = uart_forward_usb_to_uart(self);
     UartDma_Service(self->uart);
 

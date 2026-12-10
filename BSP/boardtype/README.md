@@ -73,6 +73,8 @@ CMake 输出最终选择；配置文件加入重新配置依赖，GUI 保存后�
 
 `SCREENSHOW20PINOUT` 与两个旧预设平级，定义在 `screenshow20pinout.h`。接线依据网表：JTAG TCK/TMS/TDI/TDO=PA6/PA5/PA4/PA2，UART TX/RX=PB6/PB7，屏幕 SCK/MOSI=PB3/PB5、CS/DC/RST=PB4/PA14/PA13。默认开启屏幕和 LED；LED3 阳极接 PA15、阴极经 R5 接地，使用高有效输出。接收钩子记录 SysTick，UART 新数据使它续亮 0.5 秒，主循环调用零长度钩子检查熄灯，不阻塞收发。旧 20PINOUT 的低有效心跳灯保持原配置。
 
+FPGA 发到 PB7/RX 的 UART 数据同时供 CDC 串口和屏幕读取，两路各有独立的消费位置。USB 就绪后直接转发，不要求电脑串口工具置位 DTR；屏幕读取、USB 忙等待均不会推进另一端的读取位置。USB 未配置时仍可独立显示屏幕。
+
 `BOARD_HAS_*` 仅声明硬件资源，`*_ENABLED` 决定本次是否使用。运行灯在 CMake 和未传入开关的独立编译中都默认关闭，不再因板上有灯而自动启用。固件头文件不依赖 `PinSelectGUI` 目录。
 
 ## 约束与扩展

@@ -1,9 +1,11 @@
 #include "ft232JtagStream.h"
 
 #include "jtagTrace.h"
+#include "SystemTimebase.h"
 
 #define FT232_JTAG_STREAM_FLASH \
     __attribute__((section(".rodata.ft232_jtag_stream")))
+#define FT232_JTAG_STREAM_IDLE_TIMEOUT_MS (2U)
 
 typedef enum
 {
@@ -15,6 +17,7 @@ typedef enum
 struct Ft232JtagStreamState
 {
     /* USB 批次相位只在本模块维护；解析进度仍只属于 manager。 */
+    uint32_t last_rx_at;
     uint8_t rx_phase;
 };
 
@@ -30,6 +33,7 @@ const Ft232JtagStream Ft232JtagStream0 FT232_JTAG_STREAM_FLASH = {
 /* 清除 USB 批次相位并开放 JTAG 数据面；解析器和 GPIO 应已由外层初始化。 */
 void Ft232JtagStream_Init(const Ft232JtagStream *const self)
 {
+    self->state->last_rx_at = 0U;
     self->state->rx_phase = FT232_JTAG_STREAM_IDLE;
     Ft232Usbd_DataEnable(self->usb);
 }
@@ -37,11 +41,12 @@ void Ft232JtagStream_Init(const Ft232JtagStream *const self)
 /* 丢弃旧 USB 收集相位并释放当前 OUT 邮箱；队列和解析器由服务层先复位。 */
 void Ft232JtagStream_Reset(const Ft232JtagStream *const self)
 {
+    self->state->last_rx_at = 0U;
     self->state->rx_phase = FT232_JTAG_STREAM_IDLE;
     Ft232Usbd_MpsseRxConsume(self->usb);
 }
 
-/* 检查一个 OUT 邮箱，按原批次规则将数据放入 RX 队列，不执行 MPSSE。
+/* 检查一个 OUT 邮箱，将数据放入 RX 队列；短包、满批或空闲超时后交付。
  * READY 表示可解析本批；BATCH_FULL 表示先执行旧批次，当前触发包仍须保留。
  */
 Ft232JtagRxResult Ft232JtagStream_Receive(const Ft232JtagStream *const self,
@@ -52,13 +57,24 @@ Ft232JtagRxResult Ft232JtagStream_Receive(const Ft232JtagStream *const self,
 
     if (data == (const uint8_t *)0)
     {
+        /* USB 整包写入不保证附带短包或 ZLP，不能靠下一次 OUT 才执行。
+         * 时基低字用无符号差值，允许在这次 2 ms 等待期间发生回绕。
+         */
+        if ((self->state->rx_phase == FT232_JTAG_STREAM_COLLECTING) &&
+            ((uint32_t)(SystemTimebase_Now(&SystemTimebase0) -
+                        self->state->last_rx_at) >=
+             (SystemCoreClock / 1000U) * FT232_JTAG_STREAM_IDLE_TIMEOUT_MS))
+        {
+            self->state->rx_phase = FT232_JTAG_STREAM_READY;
+            return FT232_JTAG_RX_READY;
+        }
         return FT232_JTAG_RX_IDLE;
     }
     if ((self->state->rx_phase == FT232_JTAG_STREAM_COLLECTING) &&
         (JTAGManager_RxFree(jtag) < FTDI_USB_BULK_PACKET_SIZE))
     {
-        /* 沿用 BL702 顺序：满 4096 字节后等下一次 OUT（包括 ZLP）才
-         * 交付满批；触发包不入队，必须留给下一批，不能提前消费。
+        /* 旧批次放不下下一整包时先执行，当前邮箱留给新批次。
+         * 不提前消费触发包，避免跨批次丢失数据。
          */
         self->state->rx_phase = FT232_JTAG_STREAM_READY;
         return FT232_JTAG_RX_BATCH_FULL;
@@ -66,7 +82,14 @@ Ft232JtagRxResult Ft232JtagStream_Receive(const Ft232JtagStream *const self,
     if (length == 0U)
     {
         JtagTrace_Rx(&JtagTrace0, length);
-        /* ZLP 不结束未满的编程批次，也不增加超时收尾。 */
+        /* ZLP 明确终止整包长度的主机写入；最后一个邮箱仍由 BatchComplete
+         * 在执行后释放，避免把后续 OUT 混入本次交付。
+         */
+        if (self->state->rx_phase == FT232_JTAG_STREAM_COLLECTING)
+        {
+            self->state->rx_phase = FT232_JTAG_STREAM_READY;
+            return FT232_JTAG_RX_READY;
+        }
         Ft232Usbd_MpsseRxConsume(self->usb);
         return FT232_JTAG_RX_IDLE;
     }
@@ -75,6 +98,7 @@ Ft232JtagRxResult Ft232JtagStream_Receive(const Ft232JtagStream *const self,
         /* USB 已校验包长；容量分支在写入前处理，内部交付必须完整成功。 */
         __builtin_trap();
     }
+    self->state->last_rx_at = SystemTimebase_Now(&SystemTimebase0);
     JtagTrace_Rx(&JtagTrace0, length);
     if (self->state->rx_phase == FT232_JTAG_STREAM_IDLE)
     {
@@ -82,8 +106,10 @@ Ft232JtagRxResult Ft232JtagStream_Receive(const Ft232JtagStream *const self,
                                    ? FT232_JTAG_STREAM_COLLECTING
                                    : FT232_JTAG_STREAM_READY;
     }
-    if (length < FTDI_USB_BULK_PACKET_SIZE)
+    if ((length < FTDI_USB_BULK_PACKET_SIZE) ||
+        (JTAGManager_RxFree(jtag) < FTDI_USB_BULK_PACKET_SIZE))
     {
+        /* 满批在最后一个包入队时立即就绪，主机无需再发一包来触发。 */
         self->state->rx_phase = FT232_JTAG_STREAM_READY;
     }
     if (self->state->rx_phase == FT232_JTAG_STREAM_COLLECTING)

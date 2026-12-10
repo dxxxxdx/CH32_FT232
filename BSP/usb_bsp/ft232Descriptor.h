@@ -91,14 +91,12 @@ extern "C" {
 #define FTDI_USB_CONFIG_DESC_SIZE      (55U)
 #endif
 #define FTDI_USB_LANG_DESC_SIZE        (4U)
-#define FTDI_USB_MANUFACTURER_DESC_SIZE (10U)
+#define FTDI_USB_MANUFACTURER_DESC_SIZE (14U)
 #define FTDI_USB_PRODUCT_DESC_SIZE     (28U)
-#define FTDI_USB_SERIAL_DESC_SIZE      (46U)
+#define FTDI_USB_SERIAL_DESC_SIZE      (48U)
 #define FTDI_USB_BOS_DESC_SIZE         (33U)
-/* Set/Configuration/Function/Compatible-ID 共 46 字节，随后是 132 字节
- * DeviceInterfaceGUIDs registry property。
- */
-#define FTDI_USB_MS_OS_20_DESC_SIZE    (178U)
+/* 与 BL702 一致，仅返回 Set/Configuration/Function/Compatible-ID。 */
+#define FTDI_USB_MS_OS_20_DESC_SIZE    (46U)
 
 /* bcdUSB=2.10 用于让 Windows 查询 BOS/MS OS 2.0；物理链路仍为 Full Speed。 */
 #define FTDI_USB_MS_OS_20_VENDOR_CODE  (0x20U)
