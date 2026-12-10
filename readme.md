@@ -8,14 +8,15 @@
 
 ## 预编译固件
 
-下面两份 HEX 可直接烧录到 **CH32V203G6U6**，无需自行编译。按实际 GPIO 接线选择预设，完整配置见旁边的 TXT：
+下面三份 HEX 可直接烧录到 **CH32V203G6U6**，无需自行编译。按实际 GPIO 接线选择预设，完整配置见旁边的 TXT：
 
 | 目录 / 预设 | TCK | TMS | TDI | TDO | 下载 | 引脚说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | config1 / 20PINOUT | PA6 | PA5 | PA4 | PA2 | [HEX](HEX/config1/CH32_FT232_20PINOUT.hex) | [TXT](HEX/config1/README.txt) |
 | config2 / 22PINOUT | PA6 | PA7 | PA5 | PA4 | [HEX](HEX/config2/CH32_FT232_22PINOUT.hex) | [TXT](HEX/config2/README.txt) |
+| config3 / SCREENSHOW20PINOUT | PA6 | PA5 | PA4 | PA2 | [HEX](HEX/config3/CH32_FT232_SCREENSHOW20PINOUT.hex) | [TXT](HEX/config3/README.txt) |
 
-两版均开启 **PB6/TX、PB7/RX，115200 8N1** 串口转发；运行灯、ACM 调试和 USB 串号时间戳均关闭。需要自定义引脚时，再使用 PinSelectGUI 并重新编译。
+三版均开启 **PB6/TX、PB7/RX，115200 8N1** 串口转发，关闭 ACM 调试和 USB 串号时间戳。config1/config2 关闭屏幕和运行灯；config3 按板型默认开启屏幕和运行灯，FPGA UART 数据同时送屏幕和电脑串口。需要自定义引脚时，再使用 PinSelectGUI 并重新编译。
 
 
 ## UART 转发代码
@@ -71,9 +72,9 @@ spi屏幕是80*160的，横屏，如果需要竖屏可能得自己让ai改缓冲
 
 14. ai写了个led服务，没特别测试过，想点灯自己接钩子就好了
 
-15. 垃圾windows兼容性还是有问题，我怀疑我的测试环境卡驱动了，linux已经都可以正常烧录了
+15. Windows 兼容性回归测试已通过，Windows 和 Linux 均可正常烧录。
 
-17. 本项目编译时默认给 USB 串号带时间戳，可以在 PinSelectGUI 的“编译选项”里关闭，关闭后使用固定串号。固件更新可以wchisp直接usb烧录，不过这个应该就不用我教了，否则这点能力没有你确实不适合玩fpga
+17. 当前 `windows-fix` 分支保留 `SCREENSHOW20PINOUT` 的 CDC UART 和屏幕，其余枚举字段向 BL702 对齐，串号固定为 `BL702_FTDI_000000000000`。可在 PinSelectGUI 的“编译选项”里重新开启串号时间戳。固件更新可以用 wchisp 通过 USB 烧录。
 
 18. 有5个star我会开源两个开发板的pcb文件
 

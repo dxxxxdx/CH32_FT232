@@ -12,9 +12,9 @@
 #       0x32U, 0x00U, 0x36U, 0x00U, ... （共 24 字节）
 #
 # 契约（与 ft232Descriptor.h / ft232Descriptor.c 的静态断言绑定）：
-#   - 描述符正文是 'CH32_FTDI_' 的 UTF-16LE（10 字符 = 20 字节）；
+#   - 描述符正文是 'BL702_FTDI_' 的 UTF-16LE（11 字符 = 22 字节）；
 #   - 加上 12 字符 = 24 字节的后缀，再加 2 字节 bLength/bDescriptorType，
-#     合计 FTDI_USB_SERIAL_DESC_SIZE = 46；
+#     合计 FTDI_USB_SERIAL_DESC_SIZE = 48；
 #   - ft232Descriptor.c 末尾的 _Static_assert 会用 SUFFIX_LENGTH 复核这个等式。
 #   所以后缀**必须正好 12 字符**，两个宏必须同时发布、且长度一致。
 #
@@ -87,16 +87,16 @@ set(HEADER_CONTENT
  * 不要手工编辑，也不要提交进仓库。
  *
  * ${SERIAL_DESCRIPTION}
- * 用途：拼接 FtdiUsbSerialDescriptor 里 'CH32_FTDI_' 之后的 ${SERIAL_CHARS} 字符后缀。
+ * 用途：拼接 FtdiUsbSerialDescriptor 里 'BL702_FTDI_' 之后的 ${SERIAL_CHARS} 字符后缀。
  */
 #ifndef CH32_FT232_FTDI_USB_BUILD_SERIAL_H
 #define CH32_FT232_FTDI_USB_BUILD_SERIAL_H
 
 /* 后缀字符数。ft232Descriptor.c 的静态断言用它复核描述符总长。 */
 #define FTDI_USB_BUILD_SERIAL_SUFFIX_LENGTH ${SERIAL_CHARS}
-#define FTDI_USB_BUILD_SERIAL_ASCII \"CH32_FTDI_${SERIAL_SUFFIX}\"
+#define FTDI_USB_BUILD_SERIAL_ASCII \"BL702_FTDI_${SERIAL_SUFFIX}\"
 
-/* ${SERIAL_CHARS} 个 UTF-16LE 字符 = ${SERIAL_CHARS} * 2 字节，正好补足 FTDI_USB_SERIAL_DESC_SIZE(46)。 */
+/* ${SERIAL_CHARS} 个 UTF-16LE 字符 = ${SERIAL_CHARS} * 2 字节，正好补足 FTDI_USB_SERIAL_DESC_SIZE(48)。 */
 #define FTDI_USB_BUILD_SERIAL_SUFFIX_UTF16 \\
 ${UTF16_BYTES}
 #endif /* CH32_FT232_FTDI_USB_BUILD_SERIAL_H */
@@ -109,4 +109,4 @@ if(NOT EXISTS "${OUTPUT_FILE}" OR NOT PREVIOUS_CONTENT STREQUAL HEADER_CONTENT)
     file(WRITE "${OUTPUT_FILE}" "${HEADER_CONTENT}")
 endif()
 
-message(STATUS "FTDI USB 序列号：CH32_FTDI_${SERIAL_SUFFIX}；时间戳=${WITH_TIMESTAMP}")
+message(STATUS "FTDI USB 序列号：BL702_FTDI_${SERIAL_SUFFIX}；时间戳=${WITH_TIMESTAMP}")

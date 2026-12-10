@@ -251,7 +251,12 @@ RESULT Standard_ClearFeature(void)
 
     pDev = &Device_Table;
     wIndex0 = pInformation->USBwIndex0;
-    rEP = wIndex0 & ~0x80;
+    rEP = wIndex0 & ~0x80U;
+    if ((rEP >= pDev->Total_Endpoint) ||
+        (pInformation->Current_Configuration == 0U))
+    {
+      return USB_UNSUPPORT;
+    }
     Related_Endpoint = ENDP0 + rEP;
 
     if (ValBit(pInformation->USBwIndex0, 7))
@@ -263,22 +268,25 @@ RESULT Standard_ClearFeature(void)
       Status = _GetEPRxStatus(Related_Endpoint);
     }
 
-    if ((rEP >= pDev->Total_Endpoint) || (Status == 0)
-        || (pInformation->Current_Configuration == 0))
+    if (Status == 0U)
     {
       return USB_UNSUPPORT;
     }
 
-    if (wIndex0 & 0x80)
+    /* USB 2.0 9.4.5：即使端点没有 HALT，也必须重置为 DATA0。
+     * 正常端点保留原 VALID/NAK 状态，避免提前开放仍被邮箱占用的端点。
+     */
+    if (wIndex0 & 0x80U)
     {
+      ClearDTOG_TX(Related_Endpoint);
       if (_GetTxStallStatus(Related_Endpoint ))
       {
-        ClearDTOG_TX(Related_Endpoint);
         SetEPTxStatus(Related_Endpoint, EP_TX_VALID);
       }
     }
     else
     {
+      ClearDTOG_RX(Related_Endpoint);
       if (_GetRxStallStatus(Related_Endpoint))
       {
         if (Related_Endpoint == ENDP0)
@@ -288,7 +296,6 @@ RESULT Standard_ClearFeature(void)
         }
         else
         {
-          ClearDTOG_RX(Related_Endpoint);
           _SetEPRxStatus(Related_Endpoint, EP_RX_VALID);
         }
       }

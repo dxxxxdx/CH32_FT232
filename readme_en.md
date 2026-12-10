@@ -14,8 +14,9 @@ These HEX files can be flashed directly to a **CH32V203G6U6**, with no compilati
 | --- | --- | --- | --- | --- | --- | --- |
 | config1 / 20PINOUT | PA6 | PA5 | PA4 | PA2 | [HEX](HEX/config1/CH32_FT232_20PINOUT.hex) | [TXT](HEX/config1/README.txt) |
 | config2 / 22PINOUT | PA6 | PA7 | PA5 | PA4 | [HEX](HEX/config2/CH32_FT232_22PINOUT.hex) | [TXT](HEX/config2/README.txt) |
+| config3 / SCREENSHOW20PINOUT | PA6 | PA5 | PA4 | PA2 | [HEX](HEX/config3/CH32_FT232_SCREENSHOW20PINOUT.hex) | [TXT](HEX/config3/README.txt) |
 
-Both images enable UART forwarding on **PB6/TX and PB7/RX at 115200 8N1**. The run LED, ACM diagnostics, and USB serial timestamp are disabled. Use PinSelectGUI and rebuild if you need custom pins.
+All three images enable UART forwarding on **PB6/TX and PB7/RX at 115200 8N1**, with ACM diagnostics and USB serial timestamps disabled. config1/config2 disable the screen and run LED; config3 enables both by default and sends FPGA UART data to the screen and PC serial port simultaneously. Use PinSelectGUI and rebuild if you need custom pins.
 
 ## What you should know
 
@@ -53,9 +54,9 @@ Both images enable UART forwarding on **PB6/TX and PB7/RX at 115200 8N1**. The r
 
 14. An AI also wrote an LED service. I have not specifically tested it. If you want an LED, connect your own hooks.
 
-15. Windows compatibility is still a mess. I suspect the drivers in my test environment are stuck in a bad state. Programming on Linux already works.
+15. Windows compatibility regression testing has passed. Programming works on both Windows and Linux.
 
-17. By default, each build adds a timestamp to the USB serial number. You can turn this off under **Build options** (`编译选项`) in PinSelectGUI to use a fixed serial number. Firmware updates can be flashed directly over USB with **wchisp**. I will leave that part to you; if that is already a roadblock, FPGA work may be a little premature.
+17. The current `windows-fix` configuration keeps CDC UART and the screen on `SCREENSHOW20PINOUT`, aligns the remaining enumeration fields with BL702, and uses the fixed test serial `BL702_FTDI_000000000000`. You can re-enable build timestamps under **Build options** (`编译选项`) in PinSelectGUI. Firmware updates can be flashed over USB with **wchisp**.
 
 18. If the project reaches **five stars**, I will release the PCB files for both development boards.
 

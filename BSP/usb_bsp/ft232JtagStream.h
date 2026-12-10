@@ -35,7 +35,8 @@ void Ft232JtagStream_Init(const Ft232JtagStream *self);
 void Ft232JtagStream_Reset(const Ft232JtagStream *self);
 
 /* USB 层只借用 manager 的队列接口，不调用解析器。Receive 负责收包、
- * 批次收集和入队；返回 READY/BATCH_FULL 后由外层执行整批解析。
+ * 批次收集和入队；短包、ZLP、满批或末包后空闲 2 ms 时交付。
+ * 返回 READY/BATCH_FULL 后由外层执行整批解析。
  * 所有调用保持在同一主循环临界区，USB ISR 只发布邮箱与事件。
  */
 Ft232JtagRxResult Ft232JtagStream_Receive(const Ft232JtagStream *self,
